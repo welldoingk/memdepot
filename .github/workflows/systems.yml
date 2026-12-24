@@ -1,0 +1,110 @@
+# Installs the wheel and runs the tests on the three systems, with the local models, or measures there what the model takes. By hand: before a
+# release, and for a change that a pull request on Linux alone does not show (files, processes, the tools' settings).
+name: systems
+on:
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: JSON list of runners
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      what:
+        description: check, measure, or both; tests is check without what only measures
+        type: choice
+        options: [both, check, tests, measure]
+        default: both
+      of:
+        description: JSON list of what to measure; "memory speed" does both on one machine
+        default: '["memory", "speed"]'
+      set:
+        description: JSON list of environment settings (NAME=value) to measure with, each in a run of its own
+        default: '["TRY=1"]'
+permissions:
+  contents: read
+concurrency: systems-${{ inputs.what }}-${{ inputs.systems }}-${{ inputs.of }}
+jobs:
+  check:
+    if: inputs.what != 'measure'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.systems) }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CHECK_HOME: ${{ github.workspace }}/check-home
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Install the wheel as a person would
+        run: |
+          uv build --wheel
+          uv tool install "$(ls dist/*.whl)"
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Set up, save and search, as a new person would
+        run: uv run --no-project python scripts/check_install.py first "$CHECK_HOME"
+      - name: setup gets the local model (public files, checked against the pinned sums)
+        run: uv run --no-project python scripts/check_install.py models "$CHECK_HOME"
+      - name: The server is still there after the step that started it
+        run: uv run --no-project python scripts/check_install.py second "$CHECK_HOME"
+      - name: The second model, for who asks for it (two of the tests need it)
+        run: |
+          memdepot setup --yes --model all --home "$CHECK_HOME"
+          memdepot stop --home "$CHECK_HOME"
+      - name: Tests on SQLite
+        run: MEMDEPOT_TEST_MODELS="$CHECK_HOME/models" uv run --locked pytest tests -n 3 --durations=8
+      - name: Where the time of one history of saves, backups and restores goes
+        if: runner.os == 'Windows' && inputs.what != 'tests'
+        run: uv run --locked python -m cProfile -s tottime -m pytest tests/test_history.py -k "random_histories and sqlite-3" -q | sed -n '1,60p'
+      - name: Eight programs save at the same time, on this machine's disk
+        if: inputs.what != 'tests'
+        run: uv run --locked python scripts/bench_saves.py --disk real --folder "$GITHUB_WORKSPACE" --seconds 25
+
+  measure:
+    if: inputs.what == 'measure' || inputs.what == 'both'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.systems) }}
+        of: ${{ fromJSON(inputs.of) }}
+        set: ${{ fromJSON(inputs.set) }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      CHECK_HOME: ${{ github.workspace }}/check-home
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Get the local model
+        run: |
+          uv run --locked python scripts/check_install.py first "$CHECK_HOME"
+          uv run --locked python scripts/check_install.py models "$CHECK_HOME"
+          uv run --locked memdepot stop --home "$CHECK_HOME"
+      - name: Settings of this run
+        run: echo "$SET" >> "$GITHUB_ENV"
+        env:
+          SET: ${{ matrix.set }}
+      - name: The most memory of the server with 10,000 memories, and is the file of the model mapped
+        if: contains(matrix.of, 'memory')
+        run: uv run --locked python scripts/bench_memory.py "$CHECK_HOME/models"
+      - name: Short saves and searches with the model, on this machine's disk
+        if: contains(matrix.of, 'speed')
+        run: uv run --locked python scripts/bench_waits.py "$CHECK_HOME/models" "$GITHUB_WORKSPACE"
+      - name: Saves alone, without the model, as the limit of 20 ms is meant
+        if: contains(matrix.of, 'speed')
+        run: uv run --locked python scripts/bench_saves.py --disk real --folder "$GITHUB_WORKSPACE" --clients 1 --seconds 15

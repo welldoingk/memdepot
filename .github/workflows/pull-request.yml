@@ -1,0 +1,38 @@
+# For every pull request, on Linux: the code is checked, the wheel is installed as a person would, and the tests run on SQLite. The local
+# models are not downloaded, so the tests that need them are skipped. All of it on Linux, macOS and Windows, with the models: systems.yml.
+name: pull request
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pull-request-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CHECK_HOME: ${{ github.workspace }}/check-home
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Look at the code
+        run: uv run --locked ruff check src tests scripts
+      - name: Install the wheel as a person would
+        run: |
+          uv build --wheel
+          uv tool install "$(ls dist/*.whl)"
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Set up, save and search, as a new person would
+        run: uv run --no-project python scripts/check_install.py first "$CHECK_HOME"
+      - name: The server is still there after the step that started it
+        run: uv run --no-project python scripts/check_install.py second "$CHECK_HOME"
+      - name: Tests on SQLite
+        run: uv run --locked pytest tests -n 3 --durations=8
