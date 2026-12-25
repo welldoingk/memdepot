@@ -124,7 +124,7 @@ class Access:
 
     def __post_init__(self):
         if not self.person or not self.client or not isinstance(self.read, frozenset) or self.write not in self.read:
-            raise MemdepotError("access_required", "an access needs a person, a client, scopes to read and one of them to write")
+            raise MemdepotError("access_required", "an access needs a person, a client, scopes to read and one of them to write", "access_missing")
 
 
 @dataclass(frozen=True)
@@ -224,7 +224,7 @@ class Store:
         self._open()
         if own is not None and not self.hold(own):
             self.close()
-            raise MemdepotError("taken", "another memdepot server has this database open")
+            raise MemdepotError("taken", "another memdepot server has this database open", "server_other_home")
         self._start()
 
     # -------------------------------------------------------------- what a database has to bring
@@ -270,7 +270,7 @@ class Store:
     def _fence(self, tx: Tx) -> None:
         """First in every write, when the line of writers has let it in."""
         if not self._ours(tx):
-            raise MemdepotError("unavailable", "another memdepot server has taken over this database; ask again")
+            raise MemdepotError("unavailable", "another memdepot server has taken over this database; ask again", "server_replaced")
 
     def _after_bulk(self) -> None:
         """Many rows at once came in."""
@@ -288,7 +288,7 @@ class Store:
             have = dict(tx.run("SELECT name, value FROM meta", ()))
             if have and int(have.get("schema", 0)) not in READS:
                 raise MemdepotError("unavailable", "this database was written by " + ("a newer memdepot" if int(have.get("schema", 0)) > SCHEMA
-                                    else "a test version of memdepot from before the first release and cannot be opened any more"))
+                                    else "a test version of memdepot from before the first release and cannot be opened any more"), "newer_database" if int(have.get("schema", 0)) > SCHEMA else "old_test_database")
             for statement in TABLES.format(**self.types).split(";\n"):
                 if statement.strip():
                     tx.run(statement, ())
@@ -345,7 +345,7 @@ class Store:
     @staticmethod
     def _require(access) -> None:
         if not isinstance(access, Access):
-            raise MemdepotError("access_required", "every store method needs to know who asks")
+            raise MemdepotError("access_required", "every store method needs to know who asks", "access_missing")
 
     def _own_scope(self, access: Access) -> int:
         self._require(access)
@@ -368,7 +368,7 @@ class Store:
         what = "SELECT m.id FROM note m WHERE" if short[0] == "n" else "SELECT m.id FROM (SELECT f.id, o.scope FROM fact f JOIN note o ON o.id = f.note_id) m WHERE"
         found = tx.run(f"{what} m.id >= ? AND m.id < ? AND m.scope IN {marks(scopes)} LIMIT 2", (short[1], short[1] + "~", *scopes))
         if len(found) > 1:
-            raise MemdepotError("bad_id", f"more than one memory has an id that begins like {any_id}; use the whole id (--json shows it)")
+            raise MemdepotError("bad_id", f"more than one memory has an id that begins like {any_id}; use the whole id (--json shows it)", "id_unclear", given=any_id)
         return found[0][0] if found else str(uuid.UUID(int=0))          # which nobody has: the same answer as for any other id
 
     def _find_note(self, tx: Tx, access: Access, any_id: str, *, trashed: bool, change: bool) -> str:
@@ -378,9 +378,9 @@ class Store:
         row = tx.one(f"""SELECT m.id, m.scope FROM note m WHERE m.scope IN {marks(scopes)} AND m.trashed_at IS {'NOT' if trashed else ''} NULL
                          AND (m.id = ? OR m.id = (SELECT note_id FROM fact WHERE id = ?))""", (*scopes, any_id, any_id))
         if row is None:
-            raise MemdepotError("not_found", "no such memory" + (" in the trash" if trashed else ""))
+            raise MemdepotError("not_found", "no such memory" + (" in the trash" if trashed else ""), "no_such_memory", in_trash=trashed)
         if change and row[1] != self._scope_numbers.get(access.write):
-            raise MemdepotError("other_scope", "this memory belongs to another scope and cannot be changed from here")
+            raise MemdepotError("other_scope", "this memory belongs to another scope and cannot be changed from here", "other_scope")
         return row[0]
 
     # -------------------------------------------------------------- searching
@@ -496,7 +496,7 @@ class Store:
             if type(facts_from) is not int or not 0 <= facts_from < 1 << 31:
                 raise ValueError
         except (ValueError, OverflowError, TypeError) as e:
-            raise MemdepotError("bad_request", "`before` is what `older` said, and `facts_from` what `more_facts` said") from e
+            raise MemdepotError("bad_request", "`before` is what `older` said, and `facts_from` what `more_facts` said", "place_wrong") from e
         with self._read() as tx:
             return self._note(tx, self._find_note(tx, access, any_id, trashed=False, change=False), PAGE, before, facts_from)
 
@@ -546,6 +546,58 @@ class Store:
                 WHERE m.scope IN {marks(scopes)} AND m.decision_key IS NOT NULL AND i.starts <= ? AND (i.ends IS NULL OR i.ends > ?)
                 ORDER BY i.starts DESC, m.id LIMIT ?""", (*scopes, now, now, limit))]
 
+    def browse(self, access: Access, *, project: str | None = None, made_by: str | None = None, kind: str | None = None, state: str | None = None, since: str | None = None,
+               until: str | None = None, before: str | None = None, limit: int = 50, shown: int = 300) -> dict:
+        """Live notes, the newest first, a page at a time: `more` is what to give as `before`. Of a text only the beginning. For a person:
+        no tool has this. `kind`: note or decision. `state`: current (some fact of it can be found now), replaced, or later (it begins in
+        the future). `since` and `until` are days. `count`: how many there are on all pages."""
+        try:
+            last = tuple(before.split(" ")) if before else ("~", "~")
+            days = [dt.date.fromisoformat(d).isoformat() for d in (since, until) if d is not None]
+            texts = all(x is None or isinstance(x, str) for x in (project, made_by))
+            if len(last) != 2 or not texts or days != [d for d in (since, until) if d is not None] or kind not in (None, "note", "decision") \
+                    or state not in (None, "current", "replaced", "later") or type(limit) is not int or not 0 < limit <= 200:
+                raise ValueError
+        except (ValueError, TypeError, AttributeError) as e:
+            raise MemdepotError("bad_request", "this is nothing one can browse by", "argument_wrong") from e
+        now = self.now()
+        facts = "FROM fact f JOIN fact_index i ON i.n = f.n WHERE f.note_id = m.id"
+        is_now, is_later = f"EXISTS (SELECT 1 {facts} AND {VISIBLE})", f"NOT EXISTS (SELECT 1 {facts} AND i.starts <= ?)"
+        want, given = ["m.trashed_at IS NULL"], []
+        for condition, value in (("m.project = ?", project), ("m.made_by = ?", made_by), ("m.day >= ?", since), ("m.day <= ?", until)):
+            if value is not None:
+                want.append(condition)
+                given.append(value)
+        if kind:
+            want.append(f"m.decision_key IS {'NOT' if kind == 'decision' else ''} NULL")
+        if state == "current":
+            want, given = [*want, is_now], [*given, now, now]
+        elif state == "later":
+            want, given = [*want, is_later], [*given, now]
+        elif state == "replaced":
+            want, given = [*want, f"NOT {is_now}", f"NOT {is_later}"], [*given, now, now, now]
+        names = ("id", "project", "decision_key", "text", "length", "made_by", "source_ref", "created_at", "day", "valid_from", "facts", "state")
+        with self._read() as tx:
+            scopes = self._scopes(tx, access)
+            here = f"FROM note m WHERE m.scope IN {marks(scopes)} AND {' AND '.join(want)}"
+            count = tx.one(f"SELECT count(*) {here}", (*scopes, *given))[0]
+            rows = tx.run(f"""
+                WITH p AS MATERIALIZED (SELECT m.* {here} AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?)) ORDER BY m.created_at DESC, m.id DESC LIMIT ?)
+                SELECT m.id, m.project, m.decision_key, substr(m.text, 1, {int(shown) + 1}), length(m.text), m.made_by, m.source_ref, m.created_at, m.day, m.valid_from,
+                       (SELECT count(*) FROM fact f WHERE f.note_id = m.id), CASE WHEN {is_now} THEN 'current' WHEN {is_later} THEN 'later' ELSE 'replaced' END
+                FROM p m ORDER BY m.created_at DESC, m.id DESC""", (*scopes, *given, last[0], last[0], last[1], limit + 1, now, now, now))
+        notes = [dict(zip(names, r, strict=True)) for r in rows[:limit]]
+        return {"notes": notes, "count": count, **({"more": f"{notes[-1]['created_at']} {notes[-1]['id']}"} if len(rows) > limit else {})}
+
+    def groups(self, access: Access) -> dict:
+        """What one can browse by: the projects, who has saved, how many there are of each."""
+        with self._read() as tx:
+            here = f"FROM note m WHERE m.scope IN {marks(scopes := self._scopes(tx, access))} AND m.trashed_at IS NULL"
+            out = {name: [{"name": n, "notes": c} for n, c in tx.run(f"SELECT m.{column}, count(*) {here} GROUP BY m.{column} ORDER BY count(*) DESC, m.{column}", scopes)]
+                   for name, column in (("projects", "project"), ("made_by", "made_by"))}
+            notes, decisions, first, last = tx.one(f"SELECT count(*), count(m.decision_key), min(m.day), max(m.day) {here}", scopes)
+        return {**out, "notes": notes, "decisions": decisions, "first": first, "last": last}
+
     def trashed(self, access: Access) -> list[dict]:
         with self._read() as tx:
             self._scopes(tx, access)
@@ -559,11 +611,11 @@ class Store:
         """One transaction: the request is answered once, a decision gets a version, an ordinary note is kept once."""
         self._require(access)
         if not plain(request_id, access.person, access.client, draft.text, draft.source_ref, draft.project, draft.decision_key, *(x for f in draft.facts for x in (f.text, f.context))):
-            raise MemdepotError("bad_request", "a text holds a character that cannot be kept (NUL, or half of a surrogate pair)")
+            raise MemdepotError("bad_request", "a text holds a character that cannot be kept (NUL, or half of a surrogate pair)", "bad_character", field="text")
         if not draft.facts or not draft.text.strip() or not draft.source_ref or not request_id:
-            raise MemdepotError("bad_request", "a memory needs a text, a source and a request id")
+            raise MemdepotError("bad_request", "a memory needs a text, a source and a request id", "draft_wrong")
         if draft.vectors and len(draft.vectors) != len(draft.facts):
-            raise MemdepotError("bad_request", "one vector for each fact")
+            raise MemdepotError("bad_request", "one vector for each fact", "draft_wrong")
         scope, caller, asked = self._own_scope(access), f"{access.person}/{access.client}", draft.digest()
         with self._write(scope) as tx:
             now = self.now()
@@ -601,13 +653,13 @@ class Store:
         """The first answer once more, but only while all it names is there. That is looked up now, so no way of removing a
         note or a fact can forget to say so here. Without its digest (removed for good) nobody knows what was asked."""
         if digest_then not in (asked, ""):
-            raise MemdepotError("request_conflict", "this request id was used for another text")
+            raise MemdepotError("request_conflict", "this request id was used for another text", "request_used")
         out = json.loads(answer)
         live = {r[0] for r in tx.run("""SELECT f.id FROM note m JOIN fact f ON f.note_id = m.id
                 WHERE m.id = ? AND m.scope = ? AND m.trashed_at IS NULL""", (out["id"], scope))}
         if not digest_then or not live or not live.issuperset(out["facts"]):
             raise MemdepotError("changed", "this request was done before, and what it saved has been " + ("cut into other facts" if live and digest_then else "deleted")
-                                + " since. Nothing was saved now; a new request id saves it again")
+                                + " since. Nothing was saved now; a new request id saves it again", "request_done_before")
         return out
 
     def _replaceable(self, tx: Tx, access: Access, scope: int, facts: tuple[str, ...]) -> list[str]:
@@ -616,9 +668,9 @@ class Store:
         for f in out:
             row = tx.one(f"SELECT i.scope FROM fact f JOIN fact_index i ON i.n = f.n WHERE f.id = ? AND i.scope IN {marks(scopes)}", (f, *scopes))
             if row is None:
-                raise MemdepotError("not_found", "no such fact to replace")
+                raise MemdepotError("not_found", "no such fact to replace", "no_such_fact")
             if row[0] != scope:
-                raise MemdepotError("other_scope", "a memory can only replace facts of its own scope")
+                raise MemdepotError("other_scope", "a memory can only replace facts of its own scope", "other_scope")
         return out
 
     def _already(self, tx: Tx, scope: int, draft: Draft, valid_from, same, replaces, now) -> str | None:
@@ -629,7 +681,7 @@ class Store:
                 return None
             was = [r[0] for r in tx.run("SELECT old_fact_id FROM replacement WHERE new_note_id = ? ORDER BY old_fact_id", (row[0],))]
             if same_form(row[1]) != same_form(draft.text) or not set(replaces) <= set(was):
-                raise MemdepotError("decision_conflict", f"decision {draft.decision_key!r} already has another text at {valid_from}")
+                raise MemdepotError("decision_conflict", f"decision {draft.decision_key!r} already has another text at {valid_from}", "decision_taken", decision=draft.decision_key, at=valid_from)
             return row[0]
         # A note that replaces something is always new. So is a text whose earlier note has been replaced in full: handing
         # that one back would leave the text saved but not findable.
@@ -782,7 +834,7 @@ class Store:
         with self._write(scope) as tx:
             plan = self._plan(tx, access, any_id, version)
             if plan["approval"] != approval:
-                raise MemdepotError("changed", "this is not what was shown before; look again")
+                raise MemdepotError("changed", "this is not what was shown before; look again", "plan_changed")
             now, batch = self.now(), str(uuid.uuid4())
             self._say(tx, scope, access, [(n, "trash", batch, now) for n in plan["notes"]])
             self._settle(tx, scope, access, plan["notes"])
@@ -802,7 +854,7 @@ class Store:
                 there = tx.one("""SELECT m.text, v.text FROM note m JOIN note v ON v.scope = m.scope AND v.project = m.project
                     AND v.decision_key = m.decision_key AND v.valid_from = m.valid_from AND v.trashed_at IS NULL WHERE m.id = ?""", (note,))
                 if there and same_form(there[0]) != same_form(there[1]):
-                    raise MemdepotError("decision_conflict", "another text was saved for this decision at the same instant; nothing was restored")
+                    raise MemdepotError("decision_conflict", "another text was saved for this decision at the same instant; nothing was restored", "decision_taken_meanwhile")
                 if not there:               # the same version was saved again meanwhile: that one stays
                     back.append(note)
             now, batch = self.now(), str(uuid.uuid4())
@@ -829,7 +881,7 @@ class Store:
         with self._write(scope) as tx:
             plan = self._purge_plan(tx, access, any_id)
             if plan["approval"] != approval:
-                raise MemdepotError("changed", "this is not what was shown before; look again")
+                raise MemdepotError("changed", "this is not what was shown before; look again", "plan_changed")
             notes, now = [n["id"] for n in plan["notes"]], self.now()
             self._purge(tx, scope, access, notes, now)
         return {"notes": notes, "at": now, "cleaned": self._scrub_now()}
@@ -948,9 +1000,9 @@ class Store:
             note = self._find_note(tx, access, note_id, trashed=False, change=True)
             head = self._note(tx, note)
             if head["decision_key"]:
-                raise MemdepotError("bad_request", "a decision is one fact")
+                raise MemdepotError("bad_request", "a decision is one fact", "facts_wrong")
             if not plain(*(x for f in facts for x in (f.text, f.context))):
-                raise MemdepotError("bad_request", "a text holds a character that cannot be kept (NUL, or half of a surrogate pair)")
+                raise MemdepotError("bad_request", "a text holds a character that cannot be kept (NUL, or half of a surrogate pair)", "bad_character", field="text")
             old = {f["id"]: f for f in head["facts"]}
             new = dict(zip(fact_ids(note, [f.text for f in facts]), facts, strict=True))
             gone = [i for i in old if i not in new]

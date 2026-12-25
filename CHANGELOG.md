@@ -3,6 +3,15 @@
 Versions follow [PEP 440](https://peps.python.org/pep-0440/). In a beta the form of the database can still change; a new version then changes it by itself and keeps
 a copy of the old one with the backups.
 
+## 2.0.0b2 (2026-12-25)
+
+- `memdepot setup --web` does the setup in the browser, one step after the other, and goes on where you left it. `memdepot web` opens a page for
+  looking through the memories, saving, forgetting, the trash, backups and settings. Both are there only while the command runs, on this computer only.
+- The page has been gone through in Chrome, on Linux, macOS and Windows. In Firefox, Safari and Edge we have only seen that it opens. WSL has not been tried.
+- `memdepot setup --database FILE` changes the setting only after the server has opened that file, and says why when it cannot.
+- A server and tools of 2.0.0b1 go on working with this version. The page needs the server of this version and starts it.
+- Web UI fixes from the second review: external checker never applies a different address or model than shown in the notice and preserves the typed key while refreshing the plan; setup step 4 keeps an active external checker on by default; error and stale-plan notices stay visible after reload; typing keeps the session alive and unsaved memory drafts ask before closing; dialog focus stays trapped; tool output strips terminal colour codes.
+
 ## 2.0.0b1 (2026-12-24)
 
 The first public version. Version 1 was never published.

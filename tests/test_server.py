@@ -307,7 +307,7 @@ def test_S4_versions_that_do_not_know_each_other(home):
 
 def test_what_a_server_understands_belongs_to_the_number_it_speaks():
     """Whoever changes what can be asked, or how it is answered, gives it another number: a server from before may still be running."""
-    assert (wire.PROTOCOL, digest(server.ARGUMENTS)[:16]) == ((5, 5), "85677a7a1b8a6077")
+    assert (wire.PROTOCOL, digest(server.ARGUMENTS)[:16]) == ((5, 6), "6dcb01301835feda")
 
 
 def test_a_server_from_before_ends_for_a_new_command(home):

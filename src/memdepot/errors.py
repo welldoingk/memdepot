@@ -21,12 +21,24 @@ CODES = {
 }
 
 
+class Said(str):
+    """A sentence for people. Beside it what a page needs to say the same in another language: a short name for it, and its values."""
+
+    def __new__(cls, text: str, reason: str = "", /, **values):
+        out = super().__new__(cls, text)
+        out.reason, out.values = reason or getattr(text, "reason", ""), values or getattr(text, "values", {})
+        return out
+
+    def told(self) -> dict:
+        return {"reason": self.reason, "values": self.values, "text": str(self)}
+
+
 class MemdepotError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, reason: str = "", /, **values):
         assert code in CODES, code
-        super().__init__(message)
+        super().__init__(Said(message, reason, **values))
         self.code = code
 
     @property
-    def message(self) -> str:
+    def message(self) -> Said:
         return self.args[0]

@@ -4,11 +4,12 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
 
+from fake_service import Server
 from helpers import refused
 from memdepot import download, files, models, server
 from memdepot.client import Client
@@ -52,7 +53,7 @@ class Hub:
 
             def log_message(self, *a):
                 pass
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.host = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
 

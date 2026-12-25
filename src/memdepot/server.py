@@ -21,7 +21,7 @@ from . import __version__, wire
 from . import models as local_models
 from .backup import before_upgrade, daily, tidy
 from .checker import Checker
-from .client import AFTER, OTHER_HOME, TOO_LATE
+from .client import AFTER, CANNOT, OTHER_HOME, TOO_LATE
 from .errors import MemdepotError
 from .home import Home
 from .service import Memory, find_models
@@ -39,7 +39,8 @@ SAVE = ("text", "source_ref", "request_id", "project", "decision_key", "valid_fr
 ARGUMENTS = {"save": SAVE, "search": ("question", "k", "as_of"), "read": ("id", "before", "facts_from"), "status": (), "stop": (),
              # for a person's commands only: mcp.py does not know them
              "forget_plan": ("id", "version", "whole"), "forget": ("id", "approval", "version"), "trashed": ("whole",), "unforget": ("id",),
-             "purge_plan": ("id", "whole"), "purge": ("id", "approval"), "decisions": (), "check_index": (), "try_model": (), "try_check": ()}
+             "purge_plan": ("id", "whole"), "purge": ("id", "approval"), "decisions": (), "check_index": (), "try_model": (), "try_check": (),
+             "browse": ("project", "made_by", "kind", "state", "since", "until", "before", "limit"), "groups": ()}
 SHOWN = 300                # characters of a text in a list; `whole` asks for all of it
 
 
@@ -74,13 +75,13 @@ class Server:
 
     def answer(self, client: str, op: str, args: dict) -> dict:
         if op not in ARGUMENTS or not isinstance(args, dict) or set(args) - set(ARGUMENTS[op]):
-            raise MemdepotError("bad_request", "no such request")
+            raise MemdepotError("bad_request", "no such request", "no_such_request")
         who = self.access(client)
         listed = (lambda x: x) if args.get("whole") is True else self._short
         try:
             if op == "save":
                 if not args.get("request_id"):          # made here it would be another one when the client asks again
-                    raise MemdepotError("bad_request", "a save needs a request id, the same one when it is sent again")
+                    raise MemdepotError("bad_request", "a save needs a request id, the same one when it is sent again", "request_id_missing")
                 out = self.memory.save(who, **args)
                 if out.get("meaning") == "pending":
                     self._more()
@@ -109,10 +110,14 @@ class Server:
                 return self.memory.try_model()
             if op == "try_check":
                 return {"check": self.memory.checker.test() if self.memory.checker else None}
+            if op == "browse":
+                return self._short(self.memory.store.browse(who, **args, shown=SHOWN))
+            if op == "groups":
+                return self.memory.store.groups(who)
             if op == "decisions":
                 return {"decisions": [self._short(d) for d in self.memory.store.decisions(who, 10)]}
         except TypeError as e:              # an argument is missing or of another kind
-            raise MemdepotError("bad_request", "an argument is missing or of the wrong kind") from e
+            raise MemdepotError("bad_request", "an argument is missing or of the wrong kind", "argument_wrong") from e
         if op == "stop":
             self.ending.set()
         return {"version": __version__, "pid": os.getpid(), "store": self.memory.store.name, **self.memory.store.counts(who),
@@ -149,7 +154,7 @@ class Server:
                     try:
                         data = wire.pack({"id": message.get("id"), **out})
                     except MemdepotError:   # search and read hand out pages; this is for what no page can make smaller
-                        data = wire.pack({"id": message.get("id"), "error": {"code": "bad_request", "message": "the answer is too large; ask for less"}})
+                        data = wire.pack({"id": message.get("id"), "error": {"code": "bad_request", "message": "the answer is too large; ask for less", "reason": "answer_too_large"}})
                     wire.send(conn, data, ANSWER_SECONDS)
                 finally:
                     with self.count:
@@ -160,11 +165,11 @@ class Server:
         try:
             return {"ok": self.answer(client, message.get("op"), message.get("args") or {})}
         except MemdepotError as e:
-            return {"error": {"code": e.code, "message": e.message}}
+            return {"error": {"code": e.code, "message": e.message, "reason": e.message.reason, "values": e.message.values}}
         except Exception as e:              # where, not what: a message could hold a memory
             places = " < ".join(f"{f.name}:{f.lineno}" for f in reversed(traceback.extract_tb(e.__traceback__)))
             log.error("%s in %s: %s", type(e).__name__, message.get("op"), places)
-            return {"error": {"code": "internal", "message": "memdepot made a mistake; see server.log"}}
+            return {"error": {"code": "internal", "message": "memdepot made a mistake; see server.log", "reason": "mistake"}}
 
     # ------------------------------------------------------------------ life
     def run(self) -> None:
@@ -276,9 +281,12 @@ def main(folder: str | None = None, idle: float = IDLE_SECONDS, models=None) -> 
             if isinstance(e, MemdepotError) and e.code == "taken":
                 log.error("a server of another home has this database open")
                 return OTHER_HOME
+            if isinstance(e, MemdepotError):       # whoever has started this one reads it, and says it (Client._refused)
+                log.error("%s%s", CANNOT, json.dumps({"code": e.code, **e.message.told()}))
+                return 1
             # a database's own message can hold a value of a row
-            told = json.dumps(str(e))[:300] if isinstance(e, MemdepotError | OSError) or type(e).__name__ in ("OperationalError", "CantOpenError", "NotADBError") else ""
-            log.error("cannot start: %s %s", type(e).__name__, told)
+            told = json.dumps(str(e))[:300] if isinstance(e, OSError) or type(e).__name__ in ("OperationalError", "CantOpenError", "NotADBError") else ""
+            log.error("%s%s %s", CANNOT, type(e).__name__, told)
             return 1
         with contextlib.suppress(ValueError):
             signal.signal(signal.SIGTERM, lambda *_: server.ending.set())

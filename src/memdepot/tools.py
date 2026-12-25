@@ -40,6 +40,7 @@ from .text import digest
 NAME = "memdepot"                      # under which the tools know us
 SECONDS = 60                           # for a command of a tool
 OTHERS = ("memory",)                   # names under which another memory is often registered
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 @dataclass(frozen=True)
@@ -150,7 +151,7 @@ def program() -> list[str]:
         if path is not None and path.is_absolute() and path.is_file():
             for_a_moment = {"archive-v0", "builds-v0"} & set(path.resolve().parts) or ("pipx" in path.parts and ".cache" in path.parts)
             if for_a_moment:               # uvx and `pipx run` throw it away again
-                raise MemdepotError("not_installed", "this memdepot was only started for a moment and will be gone. Install it first: uv tool install memdepot")
+                raise MemdepotError("not_installed", "this memdepot was only started for a moment and will be gone. Install it first: uv tool install memdepot", "not_installed")
             return [str(path)]
     return [sys.executable, "-P", "-m", "memdepot"]
 
@@ -205,10 +206,10 @@ def find(home: Home) -> list[Tool]:
 def _find(home: Home, tool: str, installed: bool = True) -> tuple[Kind, Tool]:
     kind = next((k for k in KINDS if k.id == tool), None)
     if kind is None:
-        raise MemdepotError("bad_request", f"there is no tool {tool}; known are {', '.join(k.id for k in KINDS)}")
+        raise MemdepotError("bad_request", f"there is no tool {tool}; known are {', '.join(k.id for k in KINDS)}", "no_such_tool", tool=str(tool))
     found = _look(home, kind)
     if installed and not found.program:
-        raise MemdepotError("not_found", f"{kind.name} is not installed here: there is no command `{kind.command}`")
+        raise MemdepotError("not_found", f"{kind.name} is not installed here: there is no command `{kind.command}`", "tool_not_installed", tool=kind.id, command=kind.command)
     return kind, found
 
 
@@ -256,7 +257,7 @@ def plan_disconnect(home: Home, tool: str) -> Plan:
 def connect(home: Home, plan: Plan) -> str:
     """Returns connected, or not-connected after a removal. Again after a stop: whatever was done already is not done twice."""
     if plan.action not in ("add", "replace", "remove", "nothing"):
-        raise MemdepotError("bad_request", "there is no such plan")
+        raise MemdepotError("bad_request", "there is no such plan", "no_such_plan")
     off = plan.action == "remove" or (plan.action == "nothing" and not plan.command)
     with _changing(home, plan.tool, narrower=off):
         _settle(home)
@@ -264,7 +265,7 @@ def connect(home: Home, plan: Plan) -> str:
         if plan.action != "nothing" and now.action == "nothing" and now.reason in ("connected", "not-connected"):
             return _made(home, plan.tool)      # somebody has done it meanwhile
         if now != plan:
-            raise MemdepotError("changed", "this is not what was shown before; look again")
+            raise MemdepotError("changed", "this is not what was shown before; look again", "plan_changed")
         if plan.action != "nothing":
             _may_write(Path(plan.file))        # `codex` would replace a file that is read-only
             before = _entry(plan.tool)
@@ -275,16 +276,29 @@ def connect(home: Home, plan: Plan) -> str:
                     _run(command, home)
                 state = _find(home, plan.tool)[1].state
                 if state != ("none" if plan.action == "remove" else "ours"):
-                    raise MemdepotError("tool_failed", f"the command of the tool said that all is well, but {plan.file} does not say so")
+                    raise MemdepotError("tool_failed", f"the command of the tool said that all is well, but {plan.file} does not say so", "tool_did_nothing", file=plan.file)
             except BaseException as e:
                 try:
                     _settle(home)
                 except MemdepotError as more:
                     if isinstance(e, MemdepotError):
-                        raise MemdepotError(e.code, f"{e.message}. And {more.message}") from e
+                        raise MemdepotError(e.code, f"{e.message}. And {more.message}", e.message.reason, **e.message.values, and_then=more.message.reason) from e
                 raise
             _journal(home).unlink(missing_ok=True)
         return _made(home, plan.tool)
+
+
+def plan_off(home: Home, tool: str) -> tuple[Plan, HintPlan]:
+    """Off a tool altogether: the connection, and the note at the start of a session with it."""
+    return plan_disconnect(home, tool), plan_hint(home, tool, on=False)
+
+
+def take_off(home: Home, plans: tuple[Plan, HintPlan]) -> None:
+    try:
+        connect(home, plans[0])
+    finally:                               # one of the two is better than none
+        if plans[1].action != "nothing":
+            set_hint(home, plans[1])
 
 
 def _made(home: Home, tool: str) -> str:
@@ -316,7 +330,7 @@ def _changing(home: Home, tool: str, narrower: bool):
         home.tell_decisions(tool, False)
     with _alone(home) as alone:
         if not alone:
-            raise MemdepotError("unavailable", "another memdepot command changes the tools just now; try again")
+            raise MemdepotError("unavailable", "another memdepot command changes the tools just now; try again", "tools_busy")
         if narrower:
             home.tell_decisions(tool, False)
         yield
@@ -340,7 +354,7 @@ def _is_entry(x) -> bool:
 
 def _write_down(home: Home, plan: Plan, before: dict) -> None:
     if not _is_entry(before):              # then nobody could promise to put it back
-        raise MemdepotError("unavailable", f"what is registered in {plan.file} has a form that memdepot does not know. To take it out: {by_hand(plan.tool)}")
+        raise MemdepotError("unavailable", f"what is registered in {plan.file} has a form that memdepot does not know. To take it out: {by_hand(plan.tool)}", "entry_unknown", file=plan.file, by_hand=by_hand(plan.tool))
     files.write_private(_journal(home), json.dumps({"home": str(home.folder), "tool": plan.tool, "file": plan.file, "entry": _plain(before), "new": list(plan.command)}), last=True)
 
 
@@ -360,41 +374,41 @@ def _settle(home: Home) -> str:
     if (raw := files.read_private(where)) is None:
         return ""
 
-    def by_a_person(why: str):
+    def by_a_person(code: str, why: str):
         raise MemdepotError("tool_failed", f"replacing an entry was stopped in the middle, and what was there before could not be put back: {why}."
-                            f" It is written down in {where}. Put it back by hand if you want it, then delete that file")
+                            f" It is written down in {where}. Put it back by hand if you want it, then delete that file", "not_put_back", why=code, file=str(where))
     try:
         said = json.loads(raw)
         kind = next(k for k in KINDS if k.id == said["tool"])
         if not _is_entry(said["entry"]) or not isinstance(said["new"], list) or not isinstance(said["file"], str):
             raise ValueError
     except (ValueError, KeyError, TypeError, StopIteration, RecursionError):
-        by_a_person("the file does not have the form that memdepot gives it")
+        by_a_person("form", "the file does not have the form that memdepot gives it")
     if not home.is_here(said.get("home")) or Path(said["file"]) != _file(kind.id):
-        by_a_person("it belongs to another home of memdepot, or to another configuration of the tool")
+        by_a_person("elsewhere", "it belongs to another home of memdepot, or to another configuration of the tool")
     path, back = Path(said["file"]), ""
     try:
         now = _registered(kind.id).get(NAME)
         if now is None:
             if kind.id == "codex":         # it replaces in one step, so this should never be; and we do not write its kind of file
-                by_a_person("memdepot does not write that file itself")
+                by_a_person("not_ours_to_write", "memdepot does not write that file itself")
             text = path.read_bytes() if path.exists() else None
             data = json.loads(text or b"{}")
             data["mcpServers"] = {**(data.get("mcpServers") or {}), NAME: said["entry"]}
             try:
                 _put(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", text)
             except MemdepotError as e:
-                by_a_person(e.message)
+                by_a_person(e.message.reason, e.message)
             back = kind.name
         elif list(_command(now)) == said["new"]:
             if not _options(now):
                 home.keep_made(str(path), now)
         elif _plain(now) != said["entry"]:
-            by_a_person(f"something else has been registered in {path} meanwhile, and that stays")
+            by_a_person("something_else", f"something else has been registered in {path} meanwhile, and that stays")
     except (ValueError, TypeError, AttributeError):
-        by_a_person(f"{path} cannot be read")
+        by_a_person("file_unreadable", f"{path} cannot be read")
     except OSError as e:
-        by_a_person(f"{path}: {e.strerror}")
+        by_a_person("system", f"{path}: {e.strerror}")
     where.unlink(missing_ok=True)
     return back
 
@@ -403,12 +417,14 @@ def _run(command: tuple[str, ...], home: Home) -> None:
     try:
         done = subprocess.run(command, cwd=home.folder, stdin=subprocess.DEVNULL, capture_output=True, timeout=SECONDS)
     except subprocess.TimeoutExpired as e:
-        raise MemdepotError("tool_failed", f"`{shown(command)}` did not end in {SECONDS} seconds") from e
+        raise MemdepotError("tool_failed", f"`{shown(command)}` did not end in {SECONDS} seconds", "tool_too_slow", command=shown(command), seconds=SECONDS) from e
     except OSError as e:
-        raise MemdepotError("tool_failed", f"`{shown(command)}` could not be started: {e.strerror}") from e
+        raise MemdepotError("tool_failed", f"`{shown(command)}` could not be started: {e.strerror}", "tool_not_started", command=shown(command), why=str(e.strerror)) from e
     if done.returncode:
-        said = (done.stderr or done.stdout).decode("utf-8", "replace").strip().splitlines()
-        raise MemdepotError("tool_failed", f"`{shown(command)}` failed: {masked.text(' '.join(said[-3:]))[:500] or 'it said nothing'}")
+        raw = ANSI.sub("", (done.stderr or done.stdout).decode("utf-8", "replace"))
+        said = raw.strip().splitlines()
+        cleaned = masked.text(" ".join(said[-3:]))[:500]
+        raise MemdepotError("tool_failed", f"`{shown(command)}` failed: {cleaned or 'it said nothing'}", "tool_refused", command=shown(command), said=cleaned)
 
 
 def typed(command) -> str:
@@ -499,12 +515,12 @@ def set_hint(home: Home, plan: HintPlan) -> str:
 def _set_hint(home: Home, plan: HintPlan) -> str:
     now = _find(home, plan.tool, installed=False)[1]
     if plan.action != "nothing" and now.hint == "unreadable":
-        raise MemdepotError("unavailable", f"{plan.file} cannot be read, so what is in it stays" + ("" if now.decisions else ". The text of your decisions does not go along any more"))
+        raise MemdepotError("unavailable", f"{plan.file} cannot be read, so what is in it stays" + ("" if now.decisions else ". The text of your decisions does not go along any more"), "file_unreadable", file=plan.file)
     unread = plan.reason == "unreadable"
     if plan_hint(home, plan.tool, plan.action == "add" or plan.reason == "on" or unread, None if unread else plan.decisions) != plan:
         if (now.hint, now.decisions) == ({"add": "on", "remove": "off"}.get(plan.action), plan.decisions):
             return now.hint
-        raise MemdepotError("changed", "this is not what was shown before; look again")
+        raise MemdepotError("changed", "this is not what was shown before; look again", "plan_changed")
     if plan.action == "nothing":
         return plan.reason
     path = Path(plan.file)
@@ -528,7 +544,7 @@ def _set_hint(home: Home, plan: HintPlan) -> str:
 def _may_write(path: Path) -> None:
     """Somebody has said that this file stays as it is. Replacing it would not ask."""
     if path.exists() and (not path.stat().st_mode & 0o222 or not os.access(path, os.W_OK)):
-        raise MemdepotError("unavailable", f"{path} is read-only and stays as it is. Make it writable, or change it yourself")
+        raise MemdepotError("unavailable", f"{path} is read-only and stays as it is. Make it writable, or change it yourself", "file_read_only", file=str(path))
 
 
 def _put(path: Path, text: str, was: bytes | None) -> None:
@@ -546,7 +562,7 @@ def _put(path: Path, text: str, was: bytes | None) -> None:
         if path.exists():
             new.chmod(stat.S_IMODE(path.stat().st_mode))
         if (path.read_bytes() if path.exists() else None) != was:
-            raise MemdepotError("changed", f"{path} was changed by another program just now; nothing was written. Look again")
+            raise MemdepotError("changed", f"{path} was changed by another program just now; nothing was written. Look again", "file_changed_meanwhile", file=str(path))
         files.patiently(lambda: os.replace(new, path))
     except (OSError, MemdepotError):
         new.unlink(missing_ok=True)

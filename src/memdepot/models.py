@@ -201,12 +201,12 @@ class _Model:
         # The file itself: ONNX Runtime does not follow a link out of the folder it is given.
         self.spec, graph, self.wanted = spec, (home / name).resolve(), spec.files[name][1]
         if not graph.exists():
-            raise MemdepotError("unavailable", WRONG.format(spec.repo))
+            raise MemdepotError("unavailable", WRONG.format(spec.repo), "model_files_wrong", model=spec.repo)
         named = _stamp(graph.stat())                       # Windows says other things of a name than of an open file
         self.file, self.looking = open(graph, "rb"), threading.Lock()          # this file, whatever has its name later
         self.stamp = _stamp(os.fstat(self.file.fileno()))
         if not installed(root, spec):                      # a server looks when it starts, and reads them when somebody asks
-            raise MemdepotError("unavailable", WRONG.format(spec.repo))
+            raise MemdepotError("unavailable", WRONG.format(spec.repo), "model_files_wrong", model=spec.repo)
         self.tokens = Tokenizer.from_file(str(home / "tokenizer.json"))
         self.tokens.enable_truncation(min(spec.max_tokens, BATCH_TOKENS), strategy="longest_first" if spec.dims else "only_second")
         self.tokens.no_padding()
@@ -222,7 +222,7 @@ class _Model:
         self.session = WORKER.submit(ort.InferenceSession, without_weights(graph), options, providers=["CPUExecutionProvider"]).result()
         _give_back()
         if (_stamp(graph.stat()), _stamp(os.fstat(self.file.fileno()))) != (named, self.stamp) or not installed(root, spec):
-            raise MemdepotError("unavailable", CHANGED.format(spec.repo))
+            raise MemdepotError("unavailable", CHANGED.format(spec.repo), "model_changed", model=spec.repo)
         self.inputs = {i.name for i in self.session.get_inputs()}
 
     @contextlib.contextmanager
@@ -234,11 +234,11 @@ class _Model:
             if (stamp := _stamp(os.fstat(self.file.fileno()))) != self.stamp:
                 self.file.seek(0)
                 if hashlib.file_digest(self.file, "sha256").hexdigest() != self.wanted:
-                    raise MemdepotError("unavailable", WRONG.format(self.spec.repo))
+                    raise MemdepotError("unavailable", WRONG.format(self.spec.repo), "model_files_wrong", model=self.spec.repo)
                 self.stamp = stamp
         yield
         if _stamp(os.fstat(self.file.fileno())) != stamp:
-            raise MemdepotError("unavailable", CHANGED.format(self.spec.repo))
+            raise MemdepotError("unavailable", CHANGED.format(self.spec.repo), "model_changed", model=self.spec.repo)
 
     def _run(self, texts: list):
         """Yields (places in the list, what the model says). Memory grows with the texts of a batch times the longest

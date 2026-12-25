@@ -46,7 +46,7 @@ def test_setup_from_nothing_to_two_tools_that_share(computer):
 def test_only_a_yes_changes_anything(computer, tmp_path):
     """Every command, with nobody there to answer, with and without --json, with and without --yes. How the answer is printed, which
     tool or which file is named: none of that is a yes."""
-    at_once = {"doctor", "search", "show", "save", "unforget", "status", "export", "stop", "mcp", "hint", "serve"}       # nothing is lost by them
+    at_once = {"doctor", "search", "show", "save", "unforget", "status", "export", "stop", "web", "mcp", "hint", "serve"}     # nothing is lost by them
     assert set(cli.COMMANDS) == at_once | set(cli.ASKS) and not at_once & set(cli.ASKS)
     computer.install()
     other = {"mcpServers": {"memdepot": {"command": "/opt/other", "args": ["serve"], "env": {"KEEP": "this"}}}}

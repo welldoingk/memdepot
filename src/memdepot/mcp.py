@@ -112,7 +112,7 @@ def saved(answer: dict) -> dict:
 def part_of(note: dict, part) -> dict:
     parts = max(1, -(-len(note["text"]) // PART))
     if type(part) is not int or not 1 <= part <= parts:
-        raise MemdepotError("bad_request", f"this memory has {parts} part{'s' * (parts > 1)}")
+        raise MemdepotError("bad_request", f"this memory has {parts} part{'s' * (parts > 1)}", "no_such_part", parts=parts)
     out = {**{k: v for k, v in note.items() if k in ("id", "project", "source_ref", "created_at", "decision_key", "replaces") and v}, "saved_by": note["made_by"],
            "text": note["text"][(part - 1) * PART:part * PART], **({"part": part, "parts": parts} if parts > 1 else {}),
            "facts": [{"id": f["id"], "begins": f["text"][:60], **({"until": f["until"]} if f["until"] else {})} for f in note["facts"][:FACTS]]}

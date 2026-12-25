@@ -18,6 +18,9 @@ on:
       set:
         description: JSON list of environment settings (NAME=value) to measure with, each in a run of its own
         default: '["TRY=1"]'
+      minutes:
+        description: JSON, runner to minutes, where they cost money. A check ends by then, and what has not begun shortly before is skipped. Without it nothing is skipped for want of time
+        default: '{}'
 permissions:
   contents: read
 concurrency: systems-${{ inputs.what }}-${{ inputs.systems }}-${{ inputs.of }}
@@ -29,14 +32,20 @@ jobs:
       matrix:
         system: ${{ fromJSON(inputs.systems) }}
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ fromJSON(inputs.minutes)[matrix.system] || 60 }}
     defaults:
       run:
         shell: bash
     env:
       CHECK_HOME: ${{ github.workspace }}/check-home
       UV_PYTHON: "3.12"
+      PAGE: tests/test_web.py tests/test_desk.py tests/test_page.py tests/test_page_ui.py tests/test_acl.py
+      MINUTES: ${{ fromJSON(inputs.minutes)[matrix.system] || 0 }}
     steps:
+      - name: How many tests at once, and when they have to be done
+        run: |
+          if [ "$MINUTES" != 0 ]; then echo "MEMDEPOT_TEST_UNTIL=$(( $(date +%s) + MINUTES * 60 - 40 ))" >> "$GITHUB_ENV"; fi
+          echo "WORKERS=$(( ${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)} > 3 ? 4 : 3 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -55,11 +64,15 @@ jobs:
       - name: The server is still there after the step that started it
         run: uv run --no-project python scripts/check_install.py second "$CHECK_HOME"
       - name: The second model, for who asks for it (two of the tests need it)
+        id: ready
         run: |
           memdepot setup --yes --model all --home "$CHECK_HOME"
           memdepot stop --home "$CHECK_HOME"
-      - name: Tests on SQLite
-        run: MEMDEPOT_TEST_MODELS="$CHECK_HOME/models" uv run --locked pytest tests -n 3 --durations=8
+      - name: Tests of the page in the browser
+        run: uv run --locked pytest $PAGE -n $WORKERS --durations=12 -rs
+      - name: All other tests, on SQLite
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: MEMDEPOT_TEST_MODELS="$CHECK_HOME/models" uv run --locked pytest tests $(printf -- '--ignore %s ' $PAGE) -n $WORKERS --durations=8 -rs
       - name: Where the time of one history of saves, backups and restores goes
         if: runner.os == 'Windows' && inputs.what != 'tests'
         run: uv run --locked python -m cProfile -s tottime -m pytest tests/test_history.py -k "random_histories and sqlite-3" -q | sed -n '1,60p'
