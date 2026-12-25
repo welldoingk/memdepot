@@ -34,4 +34,4 @@ def check_id(value) -> str:
             return str(uuid.UUID(value))
     except ValueError:
         pass
-    raise MemdepotError("bad_id", f"not a memory id: {str(value)[:40]!r}")
+    raise MemdepotError("bad_id", f"not a memory id: {str(value)[:40]!r}", "not_an_id", given=str(value)[:40])

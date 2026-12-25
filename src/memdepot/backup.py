@@ -34,7 +34,7 @@ import apsw
 
 from . import files
 from .client import Client
-from .errors import MemdepotError
+from .errors import MemdepotError, Said
 from .home import Home
 from .store import Access, open_store
 from .store.base import INDEXING, READS, SCHEMA, TABLES, TIMES, fact_ids, is_line, read_log
@@ -62,19 +62,19 @@ def listed(home: Home) -> list[dict]:
     out = []
     for path in folder(home).glob("*.db") if home.is_file else ():
         if found := NAME.fullmatch(path.name):
-            size, wrong, ours = 0, "", False
+            size, wrong, ours = 0, Said(""), False
             try:
                 size = path.stat().st_size
                 if (said := record(path)) is None:
-                    wrong = "nobody has written down how it was when it was made"
+                    wrong = Said("nobody has written down how it was when it was made", "no_record")
                 elif size != said["bytes"] or summary(path)["sha256"] != said["sha256"]:
-                    wrong = "it is not what it was when it was made: damaged, or somebody has changed it"
+                    wrong = Said("it is not what it was when it was made: damaged, or somebody has changed it", "copy_changed", name=path.name)
                 else:
-                    ours, wrong = True, "" if said["whole"] else "the database was damaged then"
+                    ours, wrong = True, Said("") if said["whole"] else Said("the database was damaged then", "was_damaged")
             except FileNotFoundError:                  # just now
                 continue
             except (MemdepotError, OSError) as e:
-                wrong = e.message if isinstance(e, MemdepotError) else f"it cannot be read: {e.strerror}"
+                wrong = e.message if isinstance(e, MemdepotError) else Said(f"it cannot be read: {e.strerror}", "file_unreadable", file=str(path))
             out.append({"name": path.name, "day": found[1], "why": found[3] or "daily", "bytes": size, "path": str(path), "made_here": ours, "whole": ours and not wrong, "wrong": wrong})
     return sorted(out, key=lambda x: (x["day"], x["why"] == "daily", x["name"]), reverse=True)
 
@@ -101,7 +101,7 @@ def record(path: Path) -> dict | None:
     except FileNotFoundError:
         return None
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as e:
-        raise MemdepotError("bad_copy", f"{_sum(path)} cannot be read; without it nobody knows how the backup was. Take it away to try the backup all the same") from e
+        raise MemdepotError("bad_copy", f"{_sum(path)} cannot be read; without it nobody knows how the backup was. Take it away to try the backup all the same", "record_unreadable", file=str(_sum(path))) from e
 
 
 def copy_database(source: str | Path, to: Path, whole: bool = False) -> None:
@@ -222,7 +222,7 @@ def trouble(home: Home) -> dict | None:
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RecursionError):
         said = json.loads(_trouble(home).read_bytes()) if home.is_file else None
         if said and dt.datetime.fromisoformat(said["at"]).tzinfo:
-            return {k: str(said[k]) for k in ("day", "at", "why")}
+            return {"day": str(said["day"]), "at": str(said["at"]), "why": Said(str(said["why"]), str(said.get("reason", "")), **said.get("values", {}))}
     return None
 
 
@@ -245,16 +245,17 @@ def daily(home: Home, clock=None) -> dict | None:
             if look(home.database).empty:
                 return None
             if path.exists():
-                raise MemdepotError("unavailable", f"{path} is there already, and is not what memdepot has written there. Move it to another place")
+                raise MemdepotError("unavailable", f"{path} is there already, and is not what memdepot has written there. Move it to another place", "name_in_use", path=str(path))
             record(path)                   # an error when there is one that nobody can read: that is not ours either
             copy_database(home.database, path, whole=True)
             made = True
         prune(home, clock)
     except (MemdepotError, OSError, apsw.Error) as e:
         why = e.message if isinstance(e, MemdepotError) else " ".join(filter(None, [getattr(e, "strerror", None) or type(e).__name__, getattr(e, "filename", None)]))
-        why = f"the backup was made, but the older ones could not be sorted out: {why}" if made else f"the backup could not be made: {why}"
+        because = {"because": getattr(why, "reason", "") or "system"}
+        why = Said(f"the backup was made, but the older ones could not be sorted out: {why}", "older_not_sorted", **because) if made else Said(f"the backup could not be made: {why}", "not_made", **because)
         with contextlib.suppress(OSError):
-            files.write_private(_trouble(home), json.dumps({"day": day, "at": now.isoformat(), "why": why}))
+            files.write_private(_trouble(home), json.dumps({"day": day, "at": now.isoformat(), "why": why, "reason": why.reason, "values": why.values}))
         raise
     _trouble(home).unlink(missing_ok=True)
     return {"name": path.name, "day": day, "path": str(path)}
@@ -352,17 +353,17 @@ def look(path: str | Path, whole: bool = False) -> Look:
             db.execute("PRAGMA trusted_schema=OFF; BEGIN")
             meta = dict(db.execute("SELECT name, value FROM meta").fetchall())
             if int(meta["schema"]) > SCHEMA:
-                raise MemdepotError("bad_copy", "this database was written by a newer memdepot")
+                raise MemdepotError("bad_copy", "this database was written by a newer memdepot", "newer_database")
             if whole:
                 if db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0] != Path(path).stat().st_size:
-                    raise MemdepotError("bad_copy", "this backup is not whole: it has lost its end, or something was added to it")
+                    raise MemdepotError("bad_copy", "this backup is not whole: it has lost its end, or something was added to it", "copy_not_whole")
                 for t in ("sqlite_schema", *TRUTH):
                     if db.execute(f"PRAGMA integrity_check({t})").fetchall() != [("ok",)] or db.execute(f"PRAGMA foreign_key_check({t})").fetchall():
-                        raise MemdepotError("bad_copy", "this backup is damaged")
+                        raise MemdepotError("bad_copy", "this backup is damaged", "copy_damaged")
                 with contextlib.closing(apsw.Connection(":memory:")) as ours:
                     ours.execute(TABLES.format(**SqliteStore.types))
                     if shape(db) != shape(ours):
-                        raise MemdepotError("bad_copy", "this is not a memdepot backup, or one of a test version")
+                        raise MemdepotError("bad_copy", "this is not a memdepot backup, or one of a test version", "not_a_backup")
             out = Look(int(meta["schema"]), int(meta["indexing"]), meta.get("person", ""), db.execute("SELECT n, id FROM scope ORDER BY n").fetchall())
             out.notes = {i: at is None for i, at in db.execute("SELECT id, trashed_at FROM note")}
             out.places = {i: tuple(place) for i, *place in db.execute("SELECT id, project, decision_key, valid_from FROM note WHERE decision_key IS NOT NULL")}
@@ -371,14 +372,14 @@ def look(path: str | Path, whole: bool = False) -> Look:
                 said = states(out.lines)
                 if not all(is_line(x) for x in out.lines) or any((s.kind, s.at, s.batch) != (("live", "", "") if at is None else ("trash", at, batch))
                        for i, at, batch in db.execute("SELECT id, trashed_at, trash_batch FROM note") for s in (said.get(i, LIVE),)):
-                    raise MemdepotError("bad_copy", "this backup is damaged")
+                    raise MemdepotError("bad_copy", "this backup is damaged", "copy_damaged")
                 if not _as_written(db):
-                    raise MemdepotError("bad_copy", "this backup is damaged: a text in it is not the one that was saved")
+                    raise MemdepotError("bad_copy", "this backup is damaged: a text in it is not the one that was saved", "copy_text_changed")
             out.requests = db.execute("SELECT caller, request_id, digest, note_id, answer, at FROM request").fetchall()
             out.last = max(db.execute(f"SELECT coalesce(max(at), '') FROM {t}").fetchone()[0] for t in TIMES)
             return out
     except (apsw.Error, KeyError, ValueError, TypeError) as e:
-        raise MemdepotError("bad_copy", f"{path} cannot be read as a memdepot database") from e
+        raise MemdepotError("bad_copy", f"{path} cannot be read as a memdepot database", "copy_unreadable", path=str(path)) from e
 
 
 def _as_written(db: apsw.Connection) -> bool:
@@ -416,16 +417,16 @@ def find(home: Home, name: str) -> Path:
     if not NAME.fullmatch(path.name) or path.parent != folder(home) or not path.is_file():
         path = Path(name).absolute()
     if not path.is_file():
-        raise MemdepotError("not_found", f"there is no backup {name}")
+        raise MemdepotError("not_found", f"there is no backup {name}", "no_such_backup", name=str(name))
     return path
 
 
 def plan_restore(home: Home, name: str, as_it_was: bool = False, clock=None) -> Plan:
     if not home.is_file:
-        raise MemdepotError("bad_request", NOT_OURS)
+        raise MemdepotError("bad_request", NOT_OURS, "not_a_file_database")
     path = find(home, name)
     if Path(home.database).exists() and os.path.samefile(path, home.database):
-        raise MemdepotError("bad_request", "this is the database that is in use")
+        raise MemdepotError("bad_request", "this is the database that is in use", "database_in_use")
     made = _as_made(path)                  # before it is opened: a copy that has changed is none, whatever is in it
     return _judge(path, made, look(path, whole=True), _here(home), _file(home), as_it_was, clock)
 
@@ -434,7 +435,7 @@ def _as_made(path: Path) -> tuple[str, bool]:
     """The SHA-256 of the file, and whether that is what it was when it was made. A copy that has changed since is none."""
     now, then = summary(path), record(path)
     if then and (now["sha256"], now["bytes"]) != (then["sha256"], then["bytes"]):
-        raise MemdepotError("bad_copy", f"{path.name} is not what it was when it was made ({_sum(path).name} says so): it is damaged, or somebody has changed it")
+        raise MemdepotError("bad_copy", f"{path.name} is not what it was when it was made ({_sum(path).name} says so): it is damaged, or somebody has changed it", "copy_changed", name=path.name)
     return now["sha256"], then is not None
 
 
@@ -446,7 +447,7 @@ def _here(home: Home) -> Look | None:
         return look(home.database)
     except MemdepotError as e:
         if "newer" in e.message:
-            raise MemdepotError("unavailable", "the database here was written by a newer memdepot") from e
+            raise MemdepotError("unavailable", "the database here was written by a newer memdepot", "newer_database") from e
         return None
 
 
@@ -456,18 +457,18 @@ def _file(home: Home) -> dict[str, set[Line]]:
 
 def _judge(path: Path, made: tuple[str, bool], copy: Look, here: Look | None, file: dict[str, set[Line]], as_it_was: bool, clock) -> Plan:
     if len(copy.scopes) > 1 or (copy.scopes and copy.scopes[0][1] != copy.scope):
-        raise MemdepotError("bad_copy", "this is not the memory of one person")
+        raise MemdepotError("bad_copy", "this is not the memory of one person", "not_one_person")
     other = here is not None and here.scope != copy.scope
     if other and not here.bare:            # its notes would go, and nobody could say what was deleted of these
         raise MemdepotError("bad_copy", f"this is a backup of another memory, and the one here is not empty. Put {path.name} back into a new one"
-                            " (memdepot setup --database), or set the database here aside first")
+                            " (memdepot setup --database), or set the database here aside first", "another_memory", name=path.name)
     now = (clock() if clock else dt.datetime.now(dt.UTC)) + AHEAD
     if copy.last > instant(now) and copy.last > (here.last if here else ""):
-        raise MemdepotError("bad_copy", f"this copy says it was made at {copy.last}, and here it is much earlier. Check the clock of this computer")
+        raise MemdepotError("bad_copy", f"this copy says it was made at {copy.last}, and here it is much earlier. Check the clock of this computer", "clock_behind", made=copy.last)
     known = file.get(copy.scope, set()) | (here.lines if here and not other else set())
     if not as_it_was and not (knows(known, copy.lines, copy.last) if copy.scopes else births(known) or (here is not None and not other)):
         raise MemdepotError("bad_copy", "nobody here knows what was deleted after this copy was made: the list of removals beside the"
-                            " database is not the one this copy belongs to. It can only be put back as it was (--as-it-was)")
+                            " database is not the one this copy belongs to. It can only be put back as it was (--as-it-was)", "removals_unknown")
     was, then = states(copy.lines), states(copy.lines if as_it_was else known | copy.lines)
     after = {n: then.get(n, LIVE).kind for n in copy.notes}
     after |= dict.fromkeys(too_many({n: p for n, p in copy.places.items() if after[n] == "live"}, then), "trash")
@@ -495,7 +496,7 @@ def alone(home: Home) -> Iterator[None]:
                 if ours:
                     yield
                     return
-        raise MemdepotError("unavailable", "the memdepot server does not end; close your AI tools and try again")
+        raise MemdepotError("unavailable", "the memdepot server does not end; close your AI tools and try again", "server_stays")
     finally:
         client.close()
 
@@ -517,7 +518,7 @@ def put_back(home: Home, plan: Plan, progress=lambda step: None, clock=None) -> 
         _take_truth(path, aside)
         made = _as_made(path)
         if _judge(path, made, copy, here, file, plan.as_it_was, clock) != plan:
-            raise MemdepotError("changed", "this is not what was shown before; look again")
+            raise MemdepotError("changed", "this is not what was shown before; look again", "plan_changed")
         same = here is not None and here.scope == copy.scope
         known = file.get(copy.scope, set()) | (here.lines if same else set())
         heard = max([here.last if here else "", *(x[4] for x in known)])
@@ -534,15 +535,15 @@ def put_back(home: Home, plan: Plan, progress=lambda step: None, clock=None) -> 
         sure = kept is None or files.keep_name(kept)
         progress("kept")
         if here and Path(home.database + "-wal").exists():
-            raise MemdepotError("unavailable", "another program has the database open; close it and try again")
+            raise MemdepotError("unavailable", "another program has the database open; close it and try again", "database_open_elsewhere")
         for end in ("-wal", "-shm"):       # of a damaged database: it is in the backup now
             files.patiently(lambda end=end: Path(home.database + end).unlink(missing_ok=True))
         sure = files.replace(aside, Path(home.database)) and sure
-    warning = "" if sure else "the system does not say whether this would outlast a power cut in the next moments"
+    warning = Said("") if sure else Said("the system does not say whether this would outlast a power cut in the next moments", "not_sure_on_disk")
     try:
         open_store(home.database, removed_log=home.removed_log, clock=clock).close()   # the file learns what was said here
     except Exception as e:
-        warning = f"the new database is in its place, but opening it gave an error ({type(e).__name__}); try memdepot doctor"
+        warning = Said(f"the new database is in its place, but opening it gave an error ({type(e).__name__}); try memdepot doctor", "opening_failed", why=type(e).__name__)
     progress("done")
     return {**found, "database": home.database, "kept": str(kept) if kept else None, "warning": warning}
 
@@ -555,7 +556,7 @@ def compare(path: Path, copy: Look, store: SqliteStore, plan: Plan) -> dict:
     """The new database against the backup, read in another way than it was made: every text, every line of decisions, the
     trash, and one search. Raises when something is not as it has to be."""
     def wrong(what: str):
-        raise MemdepotError("bad_copy", f"the backup was not put back: {what} did not come out right. Nothing was changed")
+        raise MemdepotError("bad_copy", f"the backup was not put back: {what} did not come out right. Nothing was changed", "restore_differs", what=what)
     columns = "id, project, text, made_by, source_ref, created_at, day, decision_key, valid_from"
     with contextlib.closing(apsw.Connection(str(path), flags=apsw.SQLITE_OPEN_READWRITE)) as db:
         notes = {r[0]: r for r in db.execute(f"SELECT {columns} FROM note")}
@@ -610,11 +611,11 @@ def _one_search(store: SqliteStore, who: Access) -> bool | None:
 def export(home: Home, to: Path) -> int:
     """Every live memory as one line of JSON: the text, its facts, versions and where it came from. Returns how many."""
     if not home.is_file:
-        raise MemdepotError("bad_request", "export is only there for the database on this computer")
+        raise MemdepotError("bad_request", "export is only there for the database on this computer", "not_a_file_database")
     if not Path(home.database).exists():
-        raise MemdepotError("not_found", "nothing has been saved yet")
+        raise MemdepotError("not_found", "nothing has been saved yet", "nothing_saved")
     if (there := look(home.database)).schema not in READS:
-        raise MemdepotError("unavailable", "this database was written by a test version of memdepot and cannot be read any more")
+        raise MemdepotError("unavailable", "this database was written by a test version of memdepot and cannot be read any more", "old_test_database")
     with scratch(Path(home.database)) as aside:            # the server goes on
         _take_truth(home.database, aside)                  # since when something was true is in the tables for searching: they are made again
         person = there.person

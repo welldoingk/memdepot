@@ -11,6 +11,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,7 @@ from memdepot.client import Client
 from memdepot.home import Home
 
 POSTGRES = os.environ.get("MEMDEPOT_TEST_POSTGRES", "")
+UNTIL = float(os.environ.get("MEMDEPOT_TEST_UNTIL") or 0)          # seconds since 1970. What has not begun by then is skipped: on a machine that is paid by the minute
 
 
 def pytest_addoption(parser):
@@ -32,6 +35,15 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     if config.getoption("--need-postgres") and not POSTGRES:
         raise pytest.UsageError("MEMDEPOT_TEST_POSTGRES is not set")
+    if UNTIL and not hasattr(config, "workerinput"):          # and what hangs is not waited for
+        end = threading.Timer(max(0.0, UNTIL + 20 - time.time()), lambda: (print("\nThe time is up, and a test still runs.", flush=True), os._exit(3)))
+        end.daemon = True
+        end.start()
+
+
+def pytest_runtest_setup(item):
+    if UNTIL and time.time() > UNTIL:
+        pytest.skip("no time left")
 
 
 def pytest_collection_modifyitems(items):

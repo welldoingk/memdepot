@@ -18,6 +18,9 @@ on:
       set:
         description: JSON list of environment settings (NAME=value) to measure with, each in a run of its own
         default: '["TRY=1"]'
+      minutes:
+        description: JSON, runner to minutes, where they cost money. A check ends by then, and what has not begun shortly before is skipped. Without it nothing is skipped for want of time
+        default: '{}'
 permissions:
   contents: read
 concurrency: systems-${{ inputs.what }}-${{ inputs.systems }}-${{ inputs.of }}
@@ -29,14 +32,20 @@ jobs:
       matrix:
         system: ${{ fromJSON(inputs.systems) }}
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ fromJSON(inputs.minutes)[matrix.system] || 60 }}
     defaults:
       run:
         shell: bash
     env:
       CHECK_HOME: ${{ github.workspace }}/check-home
       UV_PYTHON: "3.12"
+      PAGE: tests/test_web.py tests/test_desk.py tests/test_page.py tests/test_page_ui.py tests/test_acl.py
+      MINUTES: ${{ fromJSON(inputs.minutes)[matrix.system] || 0 }}
     steps:
+      - name: How many tests at once, and when they have to be done
+        run: |
+          if [ "$MINUTES" != 0 ]; then echo "MEMDEPOT_TEST_UNTIL=$(( $(date +%s) + MINUTES * 60 - 40 ))" >> "$GITHUB_ENV"; fi
+          echo "WORKERS=$(( ${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)} > 3 ? 4 : 3 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -55,11 +64,55 @@ jobs:
       - name: The server is still there after the step that started it
         run: uv run --no-project python scripts/check_install.py second "$CHECK_HOME"
       - name: The second model, for who asks for it (two of the tests need it)
+        id: ready
         run: |
           memdepot setup --yes --model all --home "$CHECK_HOME"
           memdepot stop --home "$CHECK_HOME"
-      - name: Tests on SQLite
-        run: MEMDEPOT_TEST_MODELS="$CHECK_HOME/models" uv run --locked pytest tests -n 3 --durations=8
+      - name: Tests of the page in the browser
+        run: uv run --locked pytest $PAGE -n $WORKERS --durations=12 -rs
+      - name: All other tests, on SQLite
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: MEMDEPOT_TEST_MODELS="$CHECK_HOME/models" uv run --locked pytest tests $(printf -- '--ignore %s ' $PAGE) -n $WORKERS --durations=8 -rs
+      - name: Which folders Chrome needs before it opens its port
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        continue-on-error: true
+        run: |
+          cat > "$RUNNER_TEMP/folders.py" <<'EOF'
+          import ctypes, os, pathlib, subprocess, sys, tempfile, time
+          sys.path.insert(0, "tests")
+          from browser import CHROME
+          def dialogs():
+              found, user = [], ctypes.windll.user32
+              def one(window, _):
+                  title, kind = ctypes.create_unicode_buffer(200), ctypes.create_unicode_buffer(200)
+                  user.GetWindowTextW(ctypes.c_void_p(window), title, 200), user.GetClassNameW(ctypes.c_void_p(window), kind, 200)
+                  found.append((kind.value, title.value))
+                  return True
+              user.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(one), None)
+              return [f for f in found if f[0] == "#32770"]
+          print(CHROME, subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Item '{CHROME}').VersionInfo.ProductVersion"], capture_output=True, text=True).stdout)
+          for what in ("the real ones", "a made-up USERPROFILE", "a made-up LOCALAPPDATA", "both made up", "both made up, and AppData is there"):
+              top = pathlib.Path(tempfile.mkdtemp())
+              person, env = top / "a person", dict(os.environ)
+              (person / "share").mkdir(parents=True)
+              if "AppData" in what:
+                  (person / "AppData/Local").mkdir(parents=True), (person / "AppData/Roaming").mkdir(parents=True)
+              if "both" in what or "USERPROFILE" in what:
+                  env["USERPROFILE"] = str(person)
+              if "both" in what or "LOCALAPPDATA" in what:
+                  env["LOCALAPPDATA"] = str(person / "share")
+              (top / "profile").mkdir()
+              begun = time.monotonic()
+              with (top / "said").open("wb") as said:
+                  p = subprocess.Popen([CHROME, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={top / 'profile'}", "--no-first-run", "--disable-gpu", "--no-sandbox",
+                                        "--enable-logging=stderr", "about:blank"], stdout=subprocess.DEVNULL, stderr=said, env=env)
+              while not (open_ := (top / "profile/DevToolsActivePort").exists()) and p.poll() is None and time.monotonic() - begun < 25:
+                  time.sleep(0.1)
+              print(f"== {what}: port {'open' if open_ else 'NOT open'} after {time.monotonic() - begun:.1f} s, ended with {p.poll()}, dialogs {dialogs()}, it wrote {sorted(x.name for x in (top / 'profile').iterdir())[:12]}")
+              print((top / "said").read_text(errors="replace")[-1200:], flush=True)
+              subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+          EOF
+          uv run --locked python "$RUNNER_TEMP/folders.py"
       - name: Where the time of one history of saves, backups and restores goes
         if: runner.os == 'Windows' && inputs.what != 'tests'
         run: uv run --locked python -m cProfile -s tottime -m pytest tests/test_history.py -k "random_histories and sqlite-3" -q | sed -n '1,60p'

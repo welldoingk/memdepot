@@ -21,13 +21,43 @@ You need [uv](https://docs.astral.sh/uv/), git, and at least one of Claude Code 
 
 ```sh
 uv tool install git+https://github.com/welldoingk/memdepot
-memdepot setup
 ```
 
 If your shell does not find `memdepot`, run `uv tool update-shell` and open a new terminal. `pipx install git+https://github.com/welldoingk/memdepot`
 works, too. memdepot is not on PyPI yet: do not install it from there under this name.
 
-`setup` asks before it changes a tool, downloads anything or adds a note:
+Then set it up, [in the browser](#in-the-browser) or [in the terminal](#in-the-terminal). Both do the same.
+
+### In the browser
+
+If you do not like the command line, this is the only line you still have to type:
+
+```sh
+memdepot setup --web
+```
+
+Your browser opens a page, in English or Korean, that goes through the setup one step after the other. You can leave it at any step; the next
+time it goes on there. Nothing is changed, downloaded or sent before you have seen what it is and said yes. When all is done, `memdepot web`
+opens the page on which you look through your memories, save, forget and restore.
+
+- **It is only on this computer.** No website, no account. The address works once and for one browser; for another browser type the command again.
+- **Closing the terminal ends it.** The page is there only while the command runs, so leave the terminal open. It also ends when you press
+  "Close" or Ctrl+C, or after 15 minutes without use. Your memories and your AI tools do not need the page.
+- **Without a browser,** on a server for example, the command prints the address and how to reach it over SSH. `--no-browser` always does.
+- The page takes nothing from the network: no fonts, no scripts, no statistics.
+- This is for one person on one computer. There is no version for a team yet.
+- **What we have not tried:** all of the page was gone through in Chrome, on Linux and macOS. In Firefox, in Safari on macOS and in Edge on Windows we have
+  only seen that it opens and shows the first step. WSL has not been tried.
+
+Now go on with [the first memory](#the-first-memory).
+
+### In the terminal
+
+```sh
+memdepot setup
+```
+
+It asks before it changes a tool, downloads anything or adds a note:
 
 1. It makes the database in the usual folder ([see below](#delete)), without a question. For another place:
    `memdepot setup --database FILE`.
@@ -41,6 +71,8 @@ works, too. memdepot is not on PyPI yet: do not install it from there under this
 
 At the end it says `Everything works.`, or what does not. For a script: `memdepot setup --yes` answers the questions with yes, but
 gets the model only with `--model` and adds the note only with `--hint on`.
+
+### The first memory
 
 Now start a **new** session of your tool, and say something like:
 
@@ -150,13 +182,15 @@ runs the model, reports to its maker by default; memdepot switches that off. A t
 without, and looks for connections to anywhere: on Linux at what the system is asked for, on macOS and Windows at what Python opens.
 The one thing it leaves out is the download itself.
 
-The server listens on a Unix socket or a Windows named pipe that belongs to your user. There is no network port.
+The server listens on a Unix socket or a Windows named pipe that belongs to your user. There is no network port, with one exception:
+while `memdepot web` or `memdepot setup --web` runs, [the page](#in-the-browser) is on `127.0.0.1`, which other computers cannot reach.
 
 ## Commands
 
 | | |
 |---|---|
-| `memdepot setup` | connect tools, get the model. Again at any time; what is done already is not done twice |
+| `memdepot setup` | connect tools, get the model. Again at any time; what is done already is not done twice. `--web` does it in the browser |
+| `memdepot web` | look after the memories in the browser |
 | `memdepot doctor` | try out every step, from the database to finding through the other tool |
 | `memdepot status` | how many memories, where the database is, which tools, last backup |
 | `memdepot search "…"` | find; `--as-of 2026-10-01` answers as it was then |
@@ -310,6 +344,8 @@ goes to the maintainers alone, as [SECURITY.md](SECURITY.md) says.
   and `memdepot status` and `memdepot doctor` say why. `memdepot setup --model` gets files that are wrong again.
 - **Search by meaning** does not work on Alpine Linux. On a Mac with an Intel processor it needs Python 3.12 or 3.13.
   ARM versions of Linux and Windows have not been tried.
+- **The page in the browser** has been gone through in Chrome only, on Linux and macOS. In Firefox, Safari and Edge we have only seen that it opens.
+  WSL has not been tried.
 - **Power cuts** have not been tried. Killing the server in the middle of saving has: nothing that was confirmed got lost.
 - **Backups that are not as they were made** are never deleted by themselves. They take up space until you remove them.
 

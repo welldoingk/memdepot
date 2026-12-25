@@ -47,7 +47,7 @@ class SqliteStore(Store):
             os.close(files.open_private(self.path, os.O_RDWR | os.O_CREAT))
         info = self.path.stat()
         if info.st_nlink > 1:                # SQLite finds the WAL, and we the lock and the list of removals, by the name
-            raise MemdepotError("unavailable", f"{self.path} has another name as well (a hard link). Through the other one a second server could write to it; make it a file of its own")
+            raise MemdepotError("unavailable", f"{self.path} has another name as well (a hard link). Through the other one a second server could write to it; make it a file of its own", "hard_link", path=str(self.path))
         if os.name == "posix" and info.st_mode & 0o077:     # put back from a copy, perhaps
             self.path.chmod(0o600)
         self._readers: queue.LifoQueue[apsw.Connection] = queue.LifoQueue()
@@ -108,7 +108,7 @@ class SqliteStore(Store):
     def _write(self, scope):
         with self._count:
             if self._waiting >= MAX_WAITING:
-                raise MemdepotError("busy", "too many saves are waiting; try again")
+                raise MemdepotError("busy", "too many saves are waiting; try again", "too_many_saves")
             self._waiting += 1
         try:
             with self._turn:

@@ -13,7 +13,7 @@ from multiprocessing.connection import Client, Connection, answer_challenge, del
 
 from .errors import MemdepotError
 
-PROTOCOL = (5, 5)          # oldest and newest this program speaks. Another number whenever server.ARGUMENTS or an answer changes
+PROTOCOL = (5, 6)          # oldest and newest this program speaks. Another number whenever server.ARGUMENTS or an answer changes
 FAMILY = "AF_PIPE" if sys.platform == "win32" else "AF_UNIX"
 MAX_BYTES = 16 << 20
 PROOF_SECONDS = 10
@@ -73,9 +73,9 @@ def pack(message: dict) -> bytes:
     try:
         data = json.dumps(message, ensure_ascii=False).encode()
     except (UnicodeEncodeError, TypeError, ValueError) as e:
-        raise MemdepotError("bad_request", "this cannot be written as JSON") from e
+        raise MemdepotError("bad_request", "this cannot be written as JSON", "not_json") from e
     if len(data) > MAX_BYTES:
-        raise MemdepotError("bad_request", f"this is larger than {MAX_BYTES >> 20} MB")
+        raise MemdepotError("bad_request", f"this is larger than {MAX_BYTES >> 20} MB", "too_large", megabytes=MAX_BYTES >> 20)
     return data
 
 
@@ -89,7 +89,7 @@ def receive(conn: Connection, seconds: float | None = None) -> dict:
         data = within(seconds, conn, lambda: conn.recv_bytes(MAX_BYTES))
     except OSError as e:
         if "message length" in str(e):     # not a broken connection: the same would come again
-            raise MemdepotError("bad_request", "the answer is larger than this program takes; ask for less") from e
+            raise MemdepotError("bad_request", "the answer is larger than this program takes; ask for less", "answer_too_large") from e
         raise
     out = json.loads(data)
     if not isinstance(out, dict):
@@ -97,9 +97,10 @@ def receive(conn: Connection, seconds: float | None = None) -> dict:
     return out
 
 
-def common(theirs: list[int]) -> int:
+def common(theirs: list[int], ours: tuple[int, int] | None = None) -> int:
     """The newest protocol both speak."""
-    low, high = max(PROTOCOL[0], theirs[0]), min(PROTOCOL[1], theirs[1])
+    ours = ours or PROTOCOL
+    low, high = max(ours[0], theirs[0]), min(ours[1], theirs[1])
     if low > high:
-        raise MemdepotError("unavailable", "the memdepot server and this tool have different versions; restart the tool")
+        raise MemdepotError("unavailable", "the memdepot server and this tool have different versions; restart the tool", "versions_differ")
     return high

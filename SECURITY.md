@@ -18,8 +18,12 @@ Only the newest one. While it is a beta, a fix is a new beta.
 
 - **The files** (database, backups, settings, the key for the check of results) can be opened by your user only: by file modes on Linux
   and macOS, by an access list on Windows.
-- **The server** has no network port. It listens on a Unix socket or a Windows named pipe that belongs to your user, and both sides have
+- **The server** of the memories has no network port. It listens on a Unix socket or a Windows named pipe that belongs to your user, and both sides have
   to prove that they know a secret that lies in a file of your user.
+- **The page in the browser** is there only while `memdepot web` or `memdepot setup --web` runs, on `127.0.0.1` and a port that changes. The address
+  in the terminal works once; after that a cookie lets in one browser. Whoever has neither gets the same empty answer to everything. Other web
+  pages cannot use it (host and origin are checked), the text of a memory is never run, and on Linux a program of another user is turned away
+  even with the right address. It ends after 15 minutes without use.
 - **Going out:** nothing does, except what [the table in the README](README.md#what-leaves-this-computer-and-when) lists. The check of results by
   a model outside is off until you turn it on, for this folder and with a key.
 - **What is downloaded:** only the files of the local models, after a yes. Each is pinned to a revision and to its SHA-256.
@@ -30,7 +34,7 @@ A way around one of these is what we want to hear about.
 
 ## What it does not protect against
 
-- **Programs that run as your user.** They can open the same files as you, and use the server.
+- **Programs that run as your user.** They can open the same files as you, and use the server. Extensions of your browser can read the page.
 - **Whoever has the disk.** The database, the backups and `check.key` are not encrypted.
 - **Secrets in a form the filter does not know.** They are saved as they are, and go out with a search when the check of results is on.
 - **Text in a memory that gives orders** to your AI tool, or to the model that checks results. The tools are told that memories are notes and

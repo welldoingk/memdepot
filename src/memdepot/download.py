@@ -65,7 +65,7 @@ def plan_models(home: Home, rerank: bool = False) -> Plan:
                 missing.append(File(spec.repo, name, f"{HOST}/{spec.repo}/resolve/{spec.revision}/{name}", str(path), size, sum_))
     left = sum(f.bytes - _part_size(f) for f in missing)
     plan = Plan(tuple(missing), left, tuple(there), str(home.models), HOST.partition("//")[2], tuple((s.repo, s.license) for s in wanted))
-    return Plan(**{**plan.__dict__, "approval": digest([[f.url, f.path, f.sum] for f in missing])[:32]})
+    return Plan(**{**plan.__dict__, "approval": digest([plan.licenses, [[f.url, f.path, f.sum] for f in missing]])[:32]})
 
 
 def get_models(home: Home, plan: Plan, progress: Callable[[int, int], None] = lambda done, all_: None) -> list[str]:
@@ -73,21 +73,27 @@ def get_models(home: Home, plan: Plan, progress: Callable[[int, int], None] = la
     models that are complete."""
     rerank = len(plan.licenses) > 1
     if plan_models(home, rerank).approval != plan.approval:
-        raise MemdepotError("changed", "this is not what was shown before; look again")
+        raise MemdepotError("changed", "this is not what was shown before; look again", "plan_changed")
     need = plan.bytes + (64 << 20)
     if plan.files and shutil.disk_usage(home.folder).free < need:
-        raise MemdepotError("download_failed", f"the models need {need >> 20} MB, and there is less room at {home.models}")
+        raise MemdepotError("download_failed", f"the models need {need >> 20} MB, and there is less room at {home.models}", "no_room", megabytes=need >> 20, folder=str(home.models))
     if any(os.path.lexists(f.path) for f in plan.files):         # Windows does not replace a file that a server has in memory
         _stop(home)
     done, all_ = 0, sum(f.bytes for f in plan.files)
     for f in plan.files:
         _get(f, lambda here, before=done: progress(before + here, all_))
         done += f.bytes
-    changed = rerank != (home.settings().get("rerank") is True)
+    was = home.settings().get("rerank")
+    changed = rerank != (was is True)
     if changed:
         home.keep(rerank=rerank or None)
     if plan.files or changed:              # a server looks for the models when it starts
-        _stop(home)
+        try:
+            _stop(home)
+        except BaseException:
+            if changed:                    # it did not work, so it is as it was
+                home.keep(rerank=was)
+            raise
     return [s.repo for s in (models.MEANING, models.RERANK) if models.installed(home.models, s)]
 
 
@@ -124,7 +130,7 @@ def _get(f: File, progress: Callable[[int], None]) -> None:
             _more(f, part, have, progress)
         except (OSError, http.client.HTTPException) as e:          # URLError and time limits are OSErrors
             if isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code not in (408, 416, 429):
-                raise MemdepotError("download_failed", f"{HOST} does not give out {f.name} of {f.model}: {e.code}") from e
+                raise MemdepotError("download_failed", f"{HOST} does not give out {f.name} of {f.model}: {e.code}", "not_given_out", host=HOST.partition("//")[2], file=f.name, model=f.model, status=e.code) from e
             if isinstance(e, urllib.error.HTTPError) and e.code == 416:
                 part.unlink()
             if (files.own_size(part) or 0) > have:                  # it came further than the last time
@@ -132,11 +138,11 @@ def _get(f: File, progress: Callable[[int], None]) -> None:
             tries += 1
             if tries >= TRIES:
                 raise MemdepotError("download_failed", f"the line to {HOST.partition('//')[2]} breaks again and again ({getattr(e, 'reason', None) or type(e).__name__});"
-                                    " what has come is kept, and the next try goes on from there") from e
+                                    " what has come is kept, and the next try goes on from there", "line_breaks", host=HOST.partition("//")[2]) from e
             time.sleep(min(8, 2 ** tries) / 4)
     if _sum(part) != f.sum:
         part.unlink()
-        raise MemdepotError("download_failed", f"{f.name} of {f.model} is not the file it should be; it was thrown away")
+        raise MemdepotError("download_failed", f"{f.name} of {f.model} is not the file it should be; it was thrown away", "wrong_file", file=f.name, model=f.model)
     files.replace(part, Path(f.path))
 
 

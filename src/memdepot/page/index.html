@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>memdepot</title>
+<link rel="stylesheet" href="page.css">
+<script src="i18n.js" defer></script>
+<script src="core.js" defer></script>
+<script src="setup.js" defer></script>
+<script src="admin.js" defer></script>
+<script src="page.js" defer></script>
+</head>
+<body>
+<a class="skip-link" id="skip-link" href="#main">본문으로 바로가기</a>
+<header class="topbar" id="topbar">
+  <div class="topbar-inner">
+    <div class="brand-group">
+      <div class="brand-mark" id="brand-mark" aria-hidden="true"></div>
+      <h1 class="brand-title">memdepot</h1>
+      <nav class="mode-nav" id="mode-nav" aria-label="화면 전환"></nav>
+    </div>
+    <div class="utility-nav" id="utility-nav"></div>
+  </div>
+</header>
+<div class="sr-only" id="sr-live" role="status" aria-live="polite" aria-atomic="true"></div>
+<div class="toast-region" id="toast-region" aria-live="polite"></div>
+<main class="app-main" id="main" tabindex="-1"></main>
+<div class="modal-root" id="modal-root" hidden></div>
+</body>
+</html>

@@ -68,6 +68,8 @@ class Service:
 
 
 TYPESAFE = Service("TypeSafe", "https://api.typesafe.ai/v1", "jev-1.16.0")
+KEYS = "https://console.typesafe.ai/keys"
+COST = {"tokens": 20_000, "searches": 1000, "dollars": 0.42, "later": "2027-01-01", "dollars_later": 0.83, "look": "https://docs.typesafe.ai/models"}          # of TypeSafe; measured by us
 
 
 @dataclass(frozen=True)
@@ -142,7 +144,7 @@ def plan_checker(home: Home, on: bool, url: str | None = None, model: str | None
         url = (url or base.url).rstrip("/")
         service = Service(TYPESAFE.name if url == TYPESAFE.url else urllib.parse.urlsplit(url).netloc, url, model or base.model)
         if not _usable(service):
-            raise MemdepotError("bad_request", "the address of the service begins with https:// (or it is a program on this computer), without a name, password or question in it")
+            raise MemdepotError("bad_request", "the address of the service begins with https:// (or it is a program on this computer), without a name, password or question in it", "service_address")
         key = now is not None and _key(home, service) is not None
         plan = Plan(True, service != now or not key, service, key)
     return Plan(**{**plan.__dict__, "approval": digest([plan.on, plan.changes, plan.service.__dict__, plan.key])[:32]})
@@ -151,17 +153,16 @@ def plan_checker(home: Home, on: bool, url: str | None = None, model: str | None
 def set_checker(home: Home, plan: Plan, key: str | None = None) -> None:
     """A running server looks before every request: from now on it is so, also there."""
     if plan_checker(home, plan.on, plan.service.url, plan.service.model).approval != plan.approval:
-        raise MemdepotError("changed", "this is not what was shown before; look again")
+        raise MemdepotError("changed", "this is not what was shown before; look again", "plan_changed")
     if not plan.on:
         forget_key(home)
         home.keep(check=None)
         return
     if key is not None and not _is_key(key):
-        raise MemdepotError("bad_request", "this is not a key: it has a blank or another character in it that no key has, or it is empty or longer than 8,000 characters")
+        raise MemdepotError("bad_request", "this is not a key: it has a blank or another character in it that no key has, or it is empty or longer than 8,000 characters", "not_a_key")
     if key is None and not plan.key:
-        raise MemdepotError("bad_request", "the service needs a key")
-    if key is not None:
-        home.keep(check=None)              # between the two files the new key never goes to the old address
+        raise MemdepotError("bad_request", "the service needs a key", "key_missing")
+    if key is not None:                    # first: until the settings say the new address, the old one gets nothing, because the new key is not for it
         files.write_private(_key_file(home), json.dumps({"url": plan.service.url, "key": key}), last=True)
     home.keep(check={**plan.service.__dict__, "home": str(home.folder)})
 

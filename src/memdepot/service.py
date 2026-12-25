@@ -54,7 +54,7 @@ class LocalModels:
                 except MemdepotError:
                     raise
                 except Exception as e:      # no memory was near it yet, so its words can be told
-                    raise MemdepotError("unavailable", f"the local model cannot be read: {type(e).__name__}: {str(e)[:300]}") from e
+                    raise MemdepotError("unavailable", f"the local model cannot be read: {type(e).__name__}: {str(e)[:300]}", "model_unreadable", why=type(e).__name__) from e
             return self._made[kind]
 
     def _use(self, kind, what):
@@ -131,15 +131,15 @@ class Memory:
         given = {"text": text, "source_ref": source_ref, "project": project, "decision_key": decision_key}
         self._check(given, request_id)
         if facts is not None and (decision_key or not facts or not isinstance(facts, list) or not all(isinstance(f, str) and f.strip() for f in facts)):
-            raise MemdepotError("bad_request", "facts are texts, and a decision is one fact")
+            raise MemdepotError("bad_request", "facts are texts, and a decision is one fact", "facts_wrong")
         if facts is not None and (len(facts) > MAX_FACTS or sum(map(len, facts)) > MAX_TEXT):
-            raise MemdepotError("bad_request", f"more than {MAX_FACTS} facts, or facts of more than {MAX_TEXT} characters together")
+            raise MemdepotError("bad_request", f"more than {MAX_FACTS} facts, or facts of more than {MAX_TEXT} characters together", "too_many_facts", facts=MAX_FACTS, characters=MAX_TEXT)
         if replaces is not None and (not isinstance(replaces, list) or len(replaces) > MAX_FACTS):
-            raise MemdepotError("bad_request", f"replaces is a list of at most {MAX_FACTS} fact ids")
+            raise MemdepotError("bad_request", f"replaces is a list of at most {MAX_FACTS} fact ids", "replaces_wrong", facts=MAX_FACTS)
         if not plain(*(facts or ())):
-            raise MemdepotError("bad_request", "facts hold a character that cannot be kept (NUL, or half of a surrogate pair)")
+            raise MemdepotError("bad_request", "facts hold a character that cannot be kept (NUL, or half of a surrogate pair)", "bad_character", field="facts")
         if valid_from and not decision_key:
-            raise MemdepotError("bad_request", "valid_from needs a decision_key")
+            raise MemdepotError("bad_request", "valid_from needs a decision_key", "valid_from_alone")
         places: list[dict] = []
 
         def hide(field: str, value: str, **which) -> str:
@@ -155,7 +155,7 @@ class Memory:
         try:
             valid_from, created_at = valid_from and instant(valid_from), created_at and instant(created_at)
         except (ValueError, OverflowError, TypeError) as e:
-            raise MemdepotError("bad_request", "a time looks like 2026-12-23T09:00:00+09:00") from e
+            raise MemdepotError("bad_request", "a time looks like 2026-12-23T09:00:00+09:00", "not_a_time") from e
         if decision_key:
             cut = (Fact(clean.strip()),)
         elif facts is not None:
@@ -183,9 +183,9 @@ class Memory:
             if value is None and name in ("decision_key", "request_id"):
                 continue
             if not isinstance(value, str) or len(value) > limits[name] or (name != "project" and not value.strip()):
-                raise MemdepotError("bad_request", f"{name} is missing or longer than {limits[name]} characters")
+                raise MemdepotError("bad_request", f"{name} is missing or longer than {limits[name]} characters", "field_too_long" if isinstance(value, str) and len(value) > limits[name] else "field_missing", field=name, limit=limits[name])
             if not plain(value):
-                raise MemdepotError("bad_request", f"{name} holds a character that cannot be kept (NUL, or half of a surrogate pair)")
+                raise MemdepotError("bad_request", f"{name} holds a character that cannot be kept (NUL, or half of a surrogate pair)", "bad_character", field=name)
 
     def _similar(self, access: Access, note: str, vectors) -> list[dict]:
         """Other memories that say nearly the same. They are named, never merged."""
@@ -202,14 +202,14 @@ class Memory:
     # ------------------------------------------------------------------ search
     def search(self, access: Access, question: str, *, k: int = 5, as_of: str | None = None, today: dt.date | None = None) -> dict:
         if not isinstance(question, str) or not question.strip():
-            raise MemdepotError("bad_request", "the question is empty")
+            raise MemdepotError("bad_request", "the question is empty", "question_empty")
         if not isinstance(k, int):
-            raise MemdepotError("bad_request", "k is a number")
+            raise MemdepotError("bad_request", "k is a number", "argument_wrong")
         question, now = question[:MAX_QUESTION], self.store.now()
         try:
             at = instant(as_of) if as_of else now
         except (ValueError, OverflowError, TypeError) as e:
-            raise MemdepotError("bad_request", "a time looks like 2026-12-23T09:00:00+09:00") from e
+            raise MemdepotError("bad_request", "a time looks like 2026-12-23T09:00:00+09:00", "not_a_time") from e
         active = self.store.maintenance.active_space() if self.local else None
         ours = active is not None and active["id"] == self.space["id"]        # while another model's space is still in use: words
         vectors = self._embed([question]) if ours else None
@@ -235,7 +235,7 @@ class Memory:
         read yet? `words_only`: search does not use it before it has read all of them, because another model was here before."""
         why = self._why.get("meaning")
         model = "fails" if why else "none" if self.local is None else "works" if "meaning" in self._why else "untried"
-        said = {"meaning": model in ("works", "untried"), "model": model, **({"why": why} if why else {})}
+        said = {"meaning": model in ("works", "untried"), "model": model, **({"why": why, "reason": getattr(why, "reason", "") or "model_error"} if why else {})}
         if self.local is None:
             return said
         active = self.store.maintenance.active_space()

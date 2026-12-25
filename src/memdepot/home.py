@@ -12,6 +12,7 @@ import re
 import secrets
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -33,9 +34,14 @@ def default_home() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "memdepot"
 
 
+_keeping = threading.Lock()              # two threads of one program that each change a setting
+
+
 class Home:
-    def __init__(self, folder: str | Path | None = None, find: bool = True):
-        """`find=False`: without a database. For what has to be possible also when nobody can tell where it is."""
+    def __init__(self, folder: str | Path | None = None, find: bool = True, database: str | None = None):
+        """`find=False`: without a database. For what has to be possible also when nobody can tell where it is. `database`: this one, whatever
+        is chosen: to try it out before it is."""
+        self.trial = database
         self.folder = Path(folder or default_home()).absolute()
         files.private_folder(self.folder)
         self.models = self.folder / "models"
@@ -49,7 +55,7 @@ class Home:
         found = self._json(self._settings)
         chosen = found.get("database", "")
         if not isinstance(chosen, str) or (chosen and not chosen.startswith(POSTGRES) and not Path(chosen).is_absolute()):
-            raise MemdepotError("unavailable", f'"database" in {self._settings} is not the whole path of a file; correct it, or delete it and run memdepot setup --database again')
+            raise MemdepotError("unavailable", f'"database" in {self._settings} is not the whole path of a file; correct it, or delete it and run memdepot setup --database again', "setting_database", file=str(self._settings))
         return found
 
     @staticmethod
@@ -59,12 +65,13 @@ class Home:
         except ValueError:
             found = None
         if not isinstance(found, dict):
-            raise MemdepotError("unavailable", f"{path} cannot be read; correct it, or delete it and run memdepot setup again")
+            raise MemdepotError("unavailable", f"{path} cannot be read; correct it, or delete it and run memdepot setup again", "file_unreadable", file=str(path))
         return found
 
     def keep(self, **changes) -> None:
         """None takes a setting away."""
-        files.write_private(self._settings, json.dumps({k: v for k, v in {**self.settings(), **changes}.items() if v is not None}, indent=1), last=True)
+        with _keeping:
+            files.write_private(self._settings, json.dumps({k: v for k, v in {**self.settings(), **changes}.items() if v is not None}, indent=1), last=True)
         self.find()
 
     # ------------------------------------------------------------------ what this home has made in the files of the tools (tools.py)
@@ -77,7 +84,7 @@ class Home:
         somebody has agreed to."""
         found = {"made": {}, "decisions": [], **self._json(self._made)}
         if not isinstance(found["made"], dict) or not isinstance(found["decisions"], list):
-            raise MemdepotError("unavailable", f"{self._made} cannot be read; correct it, or delete it and run memdepot setup again")
+            raise MemdepotError("unavailable", f"{self._made} cannot be read; correct it, or delete it and run memdepot setup again", "file_unreadable", file=str(self._made))
         return found if self.is_here(found.get("home")) else {"made": {}, "decisions": []}
 
     def _change_tools(self, change: Callable[[dict], dict]) -> None:
@@ -88,7 +95,7 @@ class Home:
             deadline = time.monotonic() + 10
             while not files.try_lock(fd):
                 if time.monotonic() > deadline:
-                    raise MemdepotError("unavailable", f"another program keeps {self._made} locked; try again")
+                    raise MemdepotError("unavailable", f"another program keeps {self._made} locked; try again", "file_locked", file=str(self._made))
                 time.sleep(0.01)
             there = self._tools()
             if (new := {**there, **change(there)}) != there:
@@ -115,7 +122,7 @@ class Home:
     def find(self) -> None:
         """Where the database is. Again before every new connection: it can be chosen anew while a tool runs."""
         chosen = self.settings().get("database")
-        given = os.environ.get("MEMDEPOT_DATABASE") or chosen or str(self.folder / "memory.db")
+        given = self.trial or os.environ.get("MEMDEPOT_DATABASE") or chosen or str(self.folder / "memory.db")
         self.is_file = not given.startswith(POSTGRES)
         if self.is_file:                   # links lead to the same place
             files.private_folder(Path(given).absolute().parent)

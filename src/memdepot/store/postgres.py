@@ -155,7 +155,7 @@ class PostgresStore(Store):
             deadline = time.monotonic() + SCRUB_WAIT
             while not db.execute(NOBODY_LOOKS_BACK, (now, now)).fetchone()[0]:
                 if time.monotonic() > deadline:
-                    raise MemdepotError("busy", "the text is deleted, but its bytes cannot be removed while an older transaction runs; clean up again later")
+                    raise MemdepotError("busy", "the text is deleted, but its bytes cannot be removed while an older transaction runs; clean up again later", "bytes_stay")
                 time.sleep(0.05)
             for table in HOLD_TEXT:
                 db.execute(f"VACUUM FULL {table}")

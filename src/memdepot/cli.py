@@ -18,7 +18,8 @@ from .home import Home
 from .mcp import cut
 
 COMMANDS = {
-    "setup": "connect your AI tools and get the local model; again at any time",
+    "setup": "connect your AI tools and get the local model; again at any time. With --web in your browser",
+    "web": "look after your memories and the settings in your browser",
     "doctor": "try out whether everything works",
     "disconnect": "take memdepot off an AI tool again",
     "search": "search the memories", "show": "a whole memory, its facts and its versions",
@@ -33,7 +34,7 @@ ASKS = ("setup", "disconnect", "forget", "purge", "restore")       # what takes 
 DECISIONS = 10             # so many the server hands out for the start of a session
 HINT = ("This computer has a memory that all AI tools share: memdepot. Before you answer about past decisions, preferences, setups or earlier work, "
         "look there with the tool search_memory. When the user decides or corrects something that will matter again, save it with store_memory.")
-NAMES = {k.id: k.name for k in tools.KINDS} | {"cli": "command line"}
+NAMES = {k.id: k.name for k in tools.KINDS} | {"cli": "command line", "web": "web page"}
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
@@ -66,6 +67,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--check-model", metavar="NAME", help="with --check on: another model there")
     p.add_argument("--database", metavar="FILE", help="where the memories lie")
     p.add_argument("--replace", action="store_true", help="with --yes: also replace something else that is registered under the name memdepot")
+    p.add_argument("--web", action="store_true", help="step by step in your browser instead")
+    for n in ("setup", "web"):
+        c[n].add_argument("--no-browser", action="store_true", help="only print the address of the page (with setup: together with --web)")
     c["disconnect"].add_argument("tool", nargs="?", choices=[k.id for k in tools.KINDS])
     p = c["search"]
     p.add_argument("question")
@@ -211,7 +215,16 @@ def show_json(x) -> None:
 
 
 # ------------------------------------------------------------------ setup, doctor, disconnect
-def do_setup(home: Home, a) -> int:
+def do_web(home: Home, a, view: str = "admin") -> None:
+    from . import web
+    web.run(home, view, not a.no_browser, lambda text: say(text, 2))
+
+
+def do_setup(home: Home, a) -> int | None:
+    if a.web or a.no_browser:
+        if not a.web or any((a.yes, a.tool, a.model, a.hint, a.check, a.check_url, a.check_model, a.database, a.replace)):
+            raise MemdepotError("bad_request", "--web goes only together with --home and --no-browser: the page asks for everything else", "options_alone")
+        return do_web(home, a, "setup")
     from . import check
     say(f"\nmemdepot {__version__}\n")
     missing = [] if _recovered(home) else ["what was stopped in the middle"]
@@ -284,7 +297,7 @@ def _connect(home: Home, found: list[tools.Tool], a) -> list[str]:
                 continue
         try:
             if p.reason == "unreadable":
-                raise MemdepotError("unavailable", f"{home_path(p.file)} cannot be read")
+                raise MemdepotError("unavailable", f"{home_path(p.file)} cannot be read", "file_unreadable", file=str(p.file))
             tools.connect(home, p)
             say(f"{names[p.tool]:{wide}}   connected   (undo: memdepot disconnect {p.tool})", 4)
         except MemdepotError as e:
@@ -324,20 +337,17 @@ def _models(home: Home, a) -> None:
         say(f"\n    {e.message}\n    Everything else works. Later: memdepot setup --model")
 
 
-KEYS = "https://console.typesafe.ai/keys"
-PRICE = """. Our test took some
-                20,000 tokens a search, so 1,000 searches cost about $0.42, and from 2027-01-01 about
-                $0.83. Look at the price of today: https://docs.typesafe.ai/models"""
-
-
 def _checker(home: Home, a) -> list[str]:
     """What should be there and is not. Without --check it only says that it is on, when it is."""
     from . import checker
     from .search import POOL
+    cost = checker.COST
+    price = (f". Our test took some\n                {cost['tokens']:,} tokens a search, so {cost['searches']:,} searches cost about ${cost['dollars']}, and from {cost['later']} about\n"
+             f"                ${cost['dollars_later']}. Look at the price of today: {cost['look']}")
     now = checker.chosen(home)
     if not a.check:
         if a.check_url or a.check_model:
-            raise MemdepotError("bad_request", "--check-url and --check-model go together with --check on")
+            raise MemdepotError("bad_request", "--check-url and --check-model go together with --check on", "options_alone")
         if now:
             said = "are" if checker.ready(home) else "should be"
             say(f"Results {said} checked by {now.name} ({now.host}, {now.model})   (end it: memdepot setup --check off)", 2)
@@ -358,8 +368,8 @@ def _checker(home: Home, a) -> list[str]:
         f"To whom         {s.name}, at {s.host}. What they do with it is up to their terms\n"
         "Passwords       and keys are cut out when you save, and out of the question. The rest of such a memory\n"
         "                goes out, with a mark where it was. The filter knows the usual forms, not all\n"
-        f"What it costs   {s.name} charges your account there for every search{PRICE if ours else ''}\n"
-        f"The key         {f'you make one at {KEYS}' if ours else f'comes from {s.name}'}\n"
+        f"What it costs   {s.name} charges your account there for every search{price if ours else ''}\n"
+        f"The key         {f'you make one at {checker.KEYS}' if ours else f'comes from {s.name}'}\n"
         "Without a key   say no here, or leave it empty: search goes on as before, on this computer\n"
         "End it          memdepot setup --check off", 2)
     if not plan.changes:
@@ -375,7 +385,7 @@ def _checker(home: Home, a) -> list[str]:
         except NoAnswer:
             if not a.yes:
                 raise
-            raise MemdepotError("bad_request", "with --yes the key has to come in a pipe. There was none, and the check is as it was before") from None
+            raise MemdepotError("bad_request", "with --yes the key has to come in a pipe. There was none, and the check is as it was before", "key_missing") from None
         if not key:
             say("no key, and the check is as it was before. Search works without it", 4)
             return ["checking the results"] if a.yes else []
@@ -483,7 +493,7 @@ def do_disconnect(home: Home, a) -> int:
     for kind in tools.KINDS:
         if a.tool in (None, kind.id):
             def plan(kind=kind) -> tuple:
-                return tools.plan_disconnect(home, kind.id), tools.plan_hint(home, kind.id, on=False)
+                return tools.plan_off(home, kind.id)
 
             def show(plans: tuple, kind=kind) -> None:
                 now, hint = plans
@@ -493,11 +503,7 @@ def do_disconnect(home: Home, a) -> int:
                     say(f"{kind.name}: the text of your decisions does not go to its model provider any more.", 2)
 
             def act(plans: tuple) -> bool:
-                try:
-                    tools.connect(home, plans[0])
-                finally:                   # one of the two is better than none
-                    if plans[1].action != "nothing":
-                        tools.set_hint(home, plans[1])
+                tools.take_off(home, plans)
                 return True
             now, hint = plan()
             _other_note(home, kind.id)
@@ -748,7 +754,7 @@ def do_export(home: Home, a) -> None:
     try:
         count = backup.export(home, Path(a.file).expanduser().absolute())
     except FileExistsError as e:
-        raise MemdepotError("bad_request", f"{a.file} is there already") from e
+        raise MemdepotError("bad_request", f"{a.file} is there already", "name_in_use", path=str(a.file)) from e
     say(f"{many(count, 'memory', 'memories')} written to {a.file}. The file is not encrypted.")
 
 
