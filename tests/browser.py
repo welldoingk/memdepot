@@ -34,8 +34,8 @@ class Browser:
 
     def __init__(self, folder: Path):
         assert not Browser.broken, Browser.broken
-        # On Windows with the folders of the real person: with those of a made-up one Chrome ran there and never opened its port. Whether that was the
-        # reason has not been seen yet. It writes only into the folder it is given.
+        # On Windows as the real person: when the folder in USERPROFILE has no AppData, as that of a made-up one, Chrome 159 runs and never opens its
+        # port. It writes only into the folder it is given.
         env = {**(REAL if sys.platform == "win32" else os.environ), "DBUS_SESSION_BUS_ADDRESS": "disabled:"}          # without the last it waits 25 seconds for a desktop
         folder.mkdir(exist_ok=True)
         self.said = folder / "said.txt"

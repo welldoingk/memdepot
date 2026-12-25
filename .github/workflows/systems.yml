@@ -73,46 +73,6 @@ jobs:
       - name: All other tests, on SQLite
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: MEMDEPOT_TEST_MODELS="$CHECK_HOME/models" uv run --locked pytest tests $(printf -- '--ignore %s ' $PAGE) -n $WORKERS --durations=8 -rs
-      - name: Which folders Chrome needs before it opens its port
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        continue-on-error: true
-        run: |
-          cat > "$RUNNER_TEMP/folders.py" <<'EOF'
-          import ctypes, os, pathlib, subprocess, sys, tempfile, time
-          sys.path.insert(0, "tests")
-          from browser import CHROME
-          def dialogs():
-              found, user = [], ctypes.windll.user32
-              def one(window, _):
-                  title, kind = ctypes.create_unicode_buffer(200), ctypes.create_unicode_buffer(200)
-                  user.GetWindowTextW(ctypes.c_void_p(window), title, 200), user.GetClassNameW(ctypes.c_void_p(window), kind, 200)
-                  found.append((kind.value, title.value))
-                  return True
-              user.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(one), None)
-              return [f for f in found if f[0] == "#32770"]
-          print(CHROME, subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Item '{CHROME}').VersionInfo.ProductVersion"], capture_output=True, text=True).stdout)
-          for what in ("the real ones", "a made-up USERPROFILE", "a made-up LOCALAPPDATA", "both made up", "both made up, and AppData is there"):
-              top = pathlib.Path(tempfile.mkdtemp())
-              person, env = top / "a person", dict(os.environ)
-              (person / "share").mkdir(parents=True)
-              if "AppData" in what:
-                  (person / "AppData/Local").mkdir(parents=True), (person / "AppData/Roaming").mkdir(parents=True)
-              if "both" in what or "USERPROFILE" in what:
-                  env["USERPROFILE"] = str(person)
-              if "both" in what or "LOCALAPPDATA" in what:
-                  env["LOCALAPPDATA"] = str(person / "share")
-              (top / "profile").mkdir()
-              begun = time.monotonic()
-              with (top / "said").open("wb") as said:
-                  p = subprocess.Popen([CHROME, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={top / 'profile'}", "--no-first-run", "--disable-gpu", "--no-sandbox",
-                                        "--enable-logging=stderr", "about:blank"], stdout=subprocess.DEVNULL, stderr=said, env=env)
-              while not (open_ := (top / "profile/DevToolsActivePort").exists()) and p.poll() is None and time.monotonic() - begun < 25:
-                  time.sleep(0.1)
-              print(f"== {what}: port {'open' if open_ else 'NOT open'} after {time.monotonic() - begun:.1f} s, ended with {p.poll()}, dialogs {dialogs()}, it wrote {sorted(x.name for x in (top / 'profile').iterdir())[:12]}")
-              print((top / "said").read_text(errors="replace")[-1200:], flush=True)
-              subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
-          EOF
-          uv run --locked python "$RUNNER_TEMP/folders.py"
       - name: Where the time of one history of saves, backups and restores goes
         if: runner.os == 'Windows' && inputs.what != 'tests'
         run: uv run --locked python -m cProfile -s tottime -m pytest tests/test_history.py -k "random_histories and sqlite-3" -q | sed -n '1,60p'

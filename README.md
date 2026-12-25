@@ -46,8 +46,8 @@ opens the page on which you look through your memories, save, forget and restore
 - **Without a browser,** on a server for example, the command prints the address and how to reach it over SSH. `--no-browser` always does.
 - The page takes nothing from the network: no fonts, no scripts, no statistics.
 - This is for one person on one computer. There is no version for a team yet.
-- **What we have not tried:** all of the page was gone through in Chrome, on Linux and macOS. In Firefox, in Safari on macOS and in Edge on Windows we have
-  only seen that it opens and shows the first step. WSL has not been tried.
+- **What we have not tried:** all of the page was gone through in Chrome, on Linux, macOS and Windows. In Firefox, in Safari on macOS and in Edge on
+  Windows we have only seen that it opens and shows the first step. WSL has not been tried.
 
 Now go on with [the first memory](#the-first-memory).
 
@@ -344,8 +344,8 @@ goes to the maintainers alone, as [SECURITY.md](SECURITY.md) says.
   and `memdepot status` and `memdepot doctor` say why. `memdepot setup --model` gets files that are wrong again.
 - **Search by meaning** does not work on Alpine Linux. On a Mac with an Intel processor it needs Python 3.12 or 3.13.
   ARM versions of Linux and Windows have not been tried.
-- **The page in the browser** has been gone through in Chrome only, on Linux and macOS. In Firefox, Safari and Edge we have only seen that it opens.
-  WSL has not been tried.
+- **The page in the browser** has been gone through in Chrome only, on Linux, macOS and Windows. In Firefox, Safari and Edge we have only seen that
+  it opens. WSL has not been tried.
 - **Power cuts** have not been tried. Killing the server in the middle of saving has: nothing that was confirmed got lost.
 - **Backups that are not as they were made** are never deleted by themselves. They take up space until you remove them.
 

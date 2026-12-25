@@ -44,7 +44,7 @@ memdepot setup --web
 - **브라우저가 없는 컴퓨터**(서버 등)에서는 주소와 SSH로 여는 법을 알려 줍니다. `--no-browser`를 붙이면 언제나 주소만 냅니다.
 - 화면은 네트워크에서 아무것도 가져오지 않습니다. 글꼴도, 스크립트도, 통계도 없습니다.
 - 한 사람이 한 컴퓨터에서 쓰는 것입니다. 팀용은 아직 없습니다.
-- **해 보지 않은 것:** 화면 전체를 써 본 것은 Linux와 macOS의 Chrome입니다. Firefox, macOS의 Safari, Windows의 Edge에서는 열려서 첫 단계가 나오는
+- **해 보지 않은 것:** 화면 전체를 써 본 것은 Linux, macOS, Windows의 Chrome입니다. Firefox, macOS의 Safari, Windows의 Edge에서는 열려서 첫 단계가 나오는
   것까지만 봤습니다. WSL에서는 해 보지 않았습니다.
 
 이제 [첫 기억](#첫-기억)으로 가세요.
@@ -329,7 +329,7 @@ DB의 모양을 바꿔야 하면 바꾸기 전의 사본을 백업에 하나 남
   `memdepot doctor`가 말합니다. 파일이 틀렸으면 `memdepot setup --model`이 다시 받습니다.
 - **뜻으로 찾기**는 Alpine Linux에서 되지 않습니다. Intel Mac에서는 Python 3.12나 3.13이 필요합니다. ARM용 Linux와 Windows에서는 돌려 보지
   않았습니다.
-- **브라우저의 화면**을 끝까지 써 본 것은 Linux와 macOS의 Chrome뿐입니다. Firefox, Safari, Edge에서는 열리는 것까지만 봤습니다. WSL에서는 해 보지
+- **브라우저의 화면**을 끝까지 써 본 것은 Linux, macOS, Windows의 Chrome뿐입니다. Firefox, Safari, Edge에서는 열리는 것까지만 봤습니다. WSL에서는 해 보지
   않았습니다.
 - **정전**은 시험하지 않았습니다. 저장 도중에 서버를 강제로 끝내는 것은 시험했고, 저장됐다고 답한 글은 없어지지 않았습니다.
 - **만든 그대로가 아닌 백업**은 저절로 지워지지 않습니다. 직접 치울 때까지 자리를 차지합니다.
